@@ -458,7 +458,7 @@ let isInterceptionEnabled = true;
 let interceptedExtensions = ['zip', 'rar', '7z', 'exe', 'msi', 'dmg', 'pkg', 'deb', 'sh', 'apk', 'iso', 'bin', 'tar', 'gz', 'bz2', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'mp4', 'mkv', 'avi', 'mov', 'wmv', 'mp3', 'wav', 'flac', 'm4a'];
 let startWithWindows = false; // Persisted to config.json; used to reliably track startup state
 
-let extensionVersion = '1.0.9'; // Fallback
+let extensionVersion = '1.1.0'; // Fallback
 let lastSeenExtensionVersion = '';
 let lastExportedExtensionDir = '';
 
@@ -1816,7 +1816,7 @@ async function extractStaticStreamFromHtml(pageUrl, cookies, referrer, userAgent
   return null;
 }
 
-async function sniffStreamWithHiddenBrowser(pageUrl, cookieList, userAgent) {
+async function sniffStreamWithHiddenBrowser(pageUrl, cookieList, userAgent, referrer = '') {
   const partitionName = `temp-sniffer-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
   const snifferSession = session.fromPartition(partitionName, { cache: false });
 
@@ -1876,10 +1876,24 @@ async function sniffStreamWithHiddenBrowser(pageUrl, cookieList, userAgent) {
       const ct = ctKey ? String(headers[ctKey][0] || '').toLowerCase() : '';
       if (u.startsWith('http') && ct.includes('mpegurl')) {
         finish({ url: u, videoType: 'hls' });
-      } else if (u.startsWith('http') && (ct.startsWith('video/mp4') || ct.startsWith('video/webm'))) {
+      } else if (u.startsWith('http') && ct.startsWith('video/') && !ct.includes('mp2t')) {
         const clKey = Object.keys(headers).find((k) => k.toLowerCase() === 'content-length');
-        const len = clKey ? parseInt(headers[clKey][0] || '0', 10) : 0;
+        const crKey = Object.keys(headers).find((k) => k.toLowerCase() === 'content-range');
+        const crMatch = crKey ? String(headers[crKey][0] || '').match(/\/(\d+)$/) : null;
+        const len = crMatch ? parseInt(crMatch[1], 10) : (clKey ? parseInt(headers[clKey][0] || '0', 10) : 0);
         if (len === 0 || len >= 150 * 1024) {
+          bestDirect = bestDirect || { url: u, videoType: 'direct' };
+        }
+      } else if (
+        u.startsWith('http') &&
+        details.statusCode === 206 &&
+        (ct === '' || ct.includes('octet-stream')) &&
+        !/segment|chunk|frag|bytestart=/i.test(u)
+      ) {
+        const crKey = Object.keys(headers).find((k) => k.toLowerCase() === 'content-range');
+        const crMatch = crKey ? String(headers[crKey][0] || '').match(/\/(\d+)$/) : null;
+        const total = crMatch ? parseInt(crMatch[1], 10) : 0;
+        if (total >= 2 * 1024 * 1024) {
           bestDirect = bestDirect || { url: u, videoType: 'direct' };
         }
       }
@@ -1904,7 +1918,11 @@ async function sniffStreamWithHiddenBrowser(pageUrl, cookieList, userAgent) {
       win.webContents.audioMuted = true;
       win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
       win.on('closed', () => finish(bestDirect));
-      win.loadURL(pageUrl, { userAgent: userAgent || DEFAULT_USER_AGENT }).catch(() => finish(bestDirect));
+      const loadOpts = { userAgent: userAgent || DEFAULT_USER_AGENT };
+      if (referrer && /^https?:\/\//i.test(referrer) && referrer !== pageUrl) {
+        loadOpts.httpReferrer = referrer;
+      }
+      win.loadURL(pageUrl, loadOpts).catch(() => finish(bestDirect));
     } catch (e) {
       finish(bestDirect);
     }
@@ -1914,7 +1932,7 @@ async function sniffStreamWithHiddenBrowser(pageUrl, cookieList, userAgent) {
 async function extractStreamFromWebpage(pageUrl, cookies, referrer, userAgent, cookieList) {
   const staticFound = await extractStaticStreamFromHtml(pageUrl, cookies, referrer, userAgent);
   if (staticFound) return staticFound;
-  return sniffStreamWithHiddenBrowser(pageUrl, cookieList, userAgent);
+  return sniffStreamWithHiddenBrowser(pageUrl, cookieList, userAgent, referrer);
 }
 
 // Download Manager state
@@ -2682,7 +2700,7 @@ class DownloadTask {
     this.complete();
   }
 
-  buildHlsNetHeaders(profile = 'origin-ref-clean', extraHeaders = {}) {
+  buildHlsNetHeaders(profile = 'origin-ref-clean', extraHeaders = {}, targetUrl = '') {
     const reqHeaders = {
       'User-Agent': this.userAgent || DEFAULT_USER_AGENT,
       'Accept': '*/*',
@@ -2699,7 +2717,15 @@ class DownloadTask {
       }
     }
 
-    if (profile === 'origin-ref-clean' || profile === 'origin-ref') {
+    if (profile === 'target-origin-ref' && targetUrl) {
+      try {
+        const targetOrigin = new URL(targetUrl).origin;
+        reqHeaders['Referer'] = `${targetOrigin}/`;
+        reqHeaders['Origin'] = targetOrigin;
+      } catch {
+        // Ignore invalid targetUrl
+      }
+    } else if (profile === 'origin-ref-clean' || profile === 'origin-ref') {
       if (origin) {
         reqHeaders['Referer'] = `${origin}/`;
         reqHeaders['Origin'] = origin;
@@ -2714,7 +2740,7 @@ class DownloadTask {
 
     if (this.customHeaders && typeof this.customHeaders === 'object') {
       const cleanCustom = sanitizeCustomHeaders(this.customHeaders);
-      const cdnOnly = profile === 'origin-ref-clean' || profile === 'no-ref-clean';
+      const cdnOnly = profile === 'origin-ref-clean' || profile === 'no-ref-clean' || profile === 'target-origin-ref';
       for (const [k, v] of Object.entries(cleanCustom)) {
         if (cdnOnly && !k.toLowerCase().startsWith('x-cdn-')) continue;
         reqHeaders[k] = v;
@@ -2729,16 +2755,17 @@ class DownloadTask {
       throw new Error('Download aborted');
     }
 
-    const reqHeaders = this.buildHlsNetHeaders(profile || this.hlsNetProfile || 'origin-ref-clean', extraHeaders);
+    const reqHeaders = this.buildHlsNetHeaders(profile || this.hlsNetProfile || 'origin-ref-clean', extraHeaders, targetUrl);
 
     return new Promise((resolve, reject) => {
       let settled = false;
+      let currentUrl = targetUrl;
       let req;
       try {
         req = net.request({
           method: 'GET',
           url: targetUrl,
-          redirect: 'follow'
+          redirect: 'manual'
         });
       } catch (e) {
         return reject(e);
@@ -2769,6 +2796,21 @@ class DownloadTask {
         try { req.abort(); } catch {}
         reject(new Error('ETIMEDOUT: Chromium net.request timeout'));
       }, 20000);
+
+      req.on('redirect', (_statusCode, _method, redirectUrl) => {
+        if (redirectUrl) {
+          try {
+            currentUrl = new URL(redirectUrl, currentUrl).href;
+          } catch {
+            currentUrl = redirectUrl;
+          }
+        }
+        try {
+          req.followRedirect();
+        } catch {
+          // Ignore followRedirect error
+        }
+      });
 
       req.on('response', (res) => {
         if (res.statusCode >= 400) {
@@ -2808,7 +2850,7 @@ class DownloadTask {
           const contentType = (Array.isArray(ctHeader) ? ctHeader[0] : (ctHeader || '')).toLowerCase();
           resolve({
             buffer: Buffer.concat(chunks),
-            finalUrl: targetUrl,
+            finalUrl: currentUrl,
             contentType
           });
         });
@@ -2837,7 +2879,7 @@ class DownloadTask {
   }
 
   async fetchBufferViaNetWithFallback(targetUrl, extraHeaders = {}) {
-    const baseProfiles = ['origin-ref-clean', 'origin-ref', 'full-ref-cookies', 'no-ref-clean'];
+    const baseProfiles = ['origin-ref-clean', 'target-origin-ref', 'origin-ref', 'full-ref-cookies', 'no-ref-clean'];
     const profiles = this.hlsNetProfile
       ? [this.hlsNetProfile, ...baseProfiles.filter((p) => p !== this.hlsNetProfile)]
       : baseProfiles;
@@ -2855,7 +2897,7 @@ class DownloadTask {
       } catch (err) {
         lastErr = err;
         const msg = err && err.message ? String(err.message) : '';
-        if (!/^HTTP (403|401)\b/i.test(msg)) {
+        if (!/^HTTP (400|401|403|414)\b/i.test(msg)) {
           throw err;
         }
         console.warn(`[HLS] Chromium net.request profile "${prof}" got ${msg} for ${targetUrl}`);
@@ -3007,7 +3049,7 @@ class DownloadTask {
       const errCode = err && err.code ? String(err.code) : '';
       const errMsg = err && err.message ? String(err.message) : '';
 
-      if (/^HTTP (403|401)\b/.test(errMsg) && !forcedIp) {
+      if (/^HTTP (401|403|414)\b/.test(errMsg) && !forcedIp) {
         console.warn(`[HLS] Node fetch got ${errMsg}, retrying via Chromium net.fetch fallback profiles: ${targetUrl}`);
         return this.fetchBufferViaNetWithFallback(targetUrl, extraHeaders);
       }
@@ -3056,6 +3098,20 @@ class DownloadTask {
 
   async startHlsDownload(playlistUrl) {
     try {
+      try {
+        const parsedWrap = new URL(playlistUrl);
+        if (/\.(php|html?|asp|aspx)$/i.test(parsedWrap.pathname)) {
+          for (const paramKey of ['link', 'url', 'src', 'file']) {
+            const inner = parsedWrap.searchParams.get(paramKey);
+            if (inner && /^https?:\/\//i.test(inner) && /\.(m3u8|mpd)(\?|$|#)/i.test(inner)) {
+              playlistUrl = inner;
+              break;
+            }
+          }
+        }
+      } catch {
+        // Keep original playlistUrl
+      }
       this.triedBackupUrls.add(playlistUrl);
       this.statusNote = 'Đang phân tích danh sách phát HLS...';
       this.sendProgress(true);
@@ -3468,6 +3524,11 @@ class DownloadTask {
     try {
       const { skipCookies = false, useAnyFormat = false, skipStatic = false } = retryOpts;
 
+      const effectiveReferrer =
+        this.pageUrl && this.pageUrl !== targetUrl
+          ? this.pageUrl
+          : (this.referrer && this.referrer !== targetUrl ? this.referrer : '');
+
       // For general movie/streaming websites, try static HTML stream extraction first (fast, no yt-dlp needed)
       if (!skipStatic && !isVideoPlatformUrl(targetUrl) && this.videoType !== 'dash' && !this.triedWebpageFallback) {
         this.statusNote = 'Đang kiểm tra luồng video trên trang...';
@@ -3475,7 +3536,7 @@ class DownloadTask {
         const staticStream = await extractStaticStreamFromHtml(
           targetUrl,
           this.cookies,
-          this.referrer || this.pageUrl,
+          effectiveReferrer,
           this.userAgent
         );
         if (this.hlsAborted || this.status !== 'downloading') return;
@@ -3745,13 +3806,26 @@ class DownloadTask {
             this.statusNote = 'Đang dò tìm luồng phát video trên trang...';
             this.sendProgress(true);
             try {
-              const extracted = await extractStreamFromWebpage(
+              const fallbackReferrer =
+                this.pageUrl && this.pageUrl !== targetUrl
+                  ? this.pageUrl
+                  : (this.referrer && this.referrer !== targetUrl ? this.referrer : '');
+              let extracted = await extractStreamFromWebpage(
                 targetUrl,
                 this.cookies,
-                this.referrer || this.pageUrl,
+                fallbackReferrer,
                 this.userAgent,
                 this.cookieList
               );
+              if (!extracted && this.pageUrl && this.pageUrl !== targetUrl) {
+                extracted = await extractStreamFromWebpage(
+                  this.pageUrl,
+                  this.cookies,
+                  '',
+                  this.userAgent,
+                  this.cookieList
+                );
+              }
               if (this.hlsAborted || this.status !== 'downloading') return;
               if (extracted && extracted.url) {
                 this.videoType = extracted.videoType;

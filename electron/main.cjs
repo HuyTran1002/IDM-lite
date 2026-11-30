@@ -37,8 +37,44 @@ process.on('unhandledRejection', (reason, promise) => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 
-const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 128, keepAliveMsecs: 10000 });
-const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 128, keepAliveMsecs: 10000 });
+const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 128, maxFreeSockets: 32, keepAliveMsecs: 15000, scheduling: 'lifo' });
+const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 128, maxFreeSockets: 32, keepAliveMsecs: 15000, scheduling: 'lifo' });
+const pinnedAgents = new Map();
+
+function getPinnedAgent(isHttps, ip) {
+  const key = `${isHttps ? 'https' : 'http'}:${ip}`;
+  let ag = pinnedAgents.get(key);
+  if (ag) return ag;
+
+  if (pinnedAgents.size >= 32) {
+    const oldestKey = pinnedAgents.keys().next().value;
+    const oldestAgent = oldestKey ? pinnedAgents.get(oldestKey) : null;
+    if (oldestKey) pinnedAgents.delete(oldestKey);
+    if (oldestAgent) {
+      try { oldestAgent.destroy(); } catch {}
+    }
+  }
+
+  const AgentCtor = isHttps ? https.Agent : http.Agent;
+  ag = new AgentCtor({
+    keepAlive: true,
+    maxSockets: 32,
+    maxFreeSockets: 16,
+    keepAliveMsecs: 15000,
+    scheduling: 'lifo',
+    lookup: (_hostname, opts, cb) => {
+      if (typeof opts === 'function') {
+        return opts(null, ip, 4);
+      }
+      if (opts && opts.all) {
+        return cb(null, [{ address: ip, family: 4 }]);
+      }
+      return cb(null, ip, 4);
+    }
+  });
+  pinnedAgents.set(key, ag);
+  return ag;
+}
 
 const DEFAULT_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
 
@@ -592,12 +628,14 @@ function loadConfig() {
     console.log('IDM Lite: Startup-with-Windows enabled via installer option.');
   }
 
-  // Sync Electron login item setting with our in-memory config state
-  app.setLoginItemSettings({
-    openAtLogin: startWithWindows,
-    path: app.getPath('exe'),
-    args: startWithWindows ? ['--hidden'] : []
-  });
+  // Sync Electron login item setting with our in-memory config state (packaged builds only)
+  if (app.isPackaged) {
+    app.setLoginItemSettings({
+      openAtLogin: startWithWindows,
+      path: app.getPath('exe'),
+      args: startWithWindows ? ['--hidden'] : []
+    });
+  }
 }
 
 function saveConfig() {
@@ -714,11 +752,13 @@ function createTray() {
       {
         label: 'Start with Windows', type: 'checkbox', checked: startWithWindows, click: (item) => {
           startWithWindows = item.checked;
-          app.setLoginItemSettings({
-            openAtLogin: item.checked,
-            path: app.getPath('exe'),
-            args: item.checked ? ['--hidden'] : []
-          });
+          if (app.isPackaged) {
+            app.setLoginItemSettings({
+              openAtLogin: item.checked,
+              path: app.getPath('exe'),
+              args: item.checked ? ['--hidden'] : []
+            });
+          }
           saveConfig();
         }
       },
@@ -1176,6 +1216,10 @@ app.on('will-quit', () => {
 
   try { httpAgent.destroy(); } catch {}
   try { httpsAgent.destroy(); } catch {}
+  for (const ag of pinnedAgents.values()) {
+    try { ag.destroy(); } catch {}
+  }
+  pinnedAgents.clear();
 });
 
 function normalizeGoogleDriveUrl(url) {
@@ -2408,11 +2452,12 @@ class DownloadTask {
 
   startMultiConnectionDownload(targetUrl, totalSize) {
     try {
-      // Standard IDM-grade thread count: 4 threads for small files, max 8 threads for larger files.
-      // 8 threads maximizes throughput without triggering CDN socket drops / rate limits.
-      let numConnections = 8;
-      if (totalSize <= 30 * 1024 * 1024) {
+      // High-speed multi-connection thread count: 4 threads for <8MB, 8 for 8-32MB, 16 for >=32MB.
+      let numConnections = 16;
+      if (totalSize <= 8 * 1024 * 1024) {
         numConnections = 4;
+      } else if (totalSize <= 32 * 1024 * 1024) {
+        numConnections = 8;
       }
 
       const chunkSize = Math.ceil(totalSize / numConnections);
@@ -2789,15 +2834,27 @@ class DownloadTask {
         this.segmentRequests = this.segmentRequests.filter((r) => r !== req);
       };
 
-      const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        cleanupReq();
-        try { req.abort(); } catch {}
-        reject(new Error('ETIMEDOUT: Chromium net.request timeout'));
-      }, 20000);
+      let timer = null;
+      const clearInactivityTimer = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+      };
+      const resetInactivityTimer = () => {
+        clearInactivityTimer();
+        timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cleanupReq();
+          try { req.abort(); } catch {}
+          reject(new Error('ETIMEDOUT: Chromium net.request inactivity timeout'));
+        }, 15000);
+      };
+      resetInactivityTimer();
 
       req.on('redirect', (_statusCode, _method, redirectUrl) => {
+        resetInactivityTimer();
         if (redirectUrl) {
           try {
             currentUrl = new URL(redirectUrl, currentUrl).href;
@@ -2813,8 +2870,9 @@ class DownloadTask {
       });
 
       req.on('response', (res) => {
+        resetInactivityTimer();
         if (res.statusCode >= 400) {
-          clearTimeout(timer);
+          clearInactivityTimer();
           cleanupReq();
           if (!settled) {
             settled = true;
@@ -2827,7 +2885,7 @@ class DownloadTask {
         const chunks = [];
         res.on('data', (chunk) => {
           if (this.hlsAborted || this.status !== 'downloading') {
-            clearTimeout(timer);
+            clearInactivityTimer();
             cleanupReq();
             if (!settled) {
               settled = true;
@@ -2836,10 +2894,14 @@ class DownloadTask {
             }
             return;
           }
+          resetInactivityTimer();
+          if (typeof extraHeaders.onChunk === 'function') {
+            extraHeaders.onChunk(chunk.length);
+          }
           chunks.push(chunk);
         });
         res.on('end', () => {
-          clearTimeout(timer);
+          clearInactivityTimer();
           cleanupReq();
           if (settled) return;
           settled = true;
@@ -2855,7 +2917,7 @@ class DownloadTask {
           });
         });
         res.on('error', (err) => {
-          clearTimeout(timer);
+          clearInactivityTimer();
           cleanupReq();
           if (!settled) {
             settled = true;
@@ -2865,7 +2927,7 @@ class DownloadTask {
       });
 
       req.on('error', (err) => {
-        clearTimeout(timer);
+        clearInactivityTimer();
         cleanupReq();
         if (!settled) {
           settled = true;
@@ -2962,23 +3024,12 @@ class DownloadTask {
         }
 
         const reqOptions = {
-          agent: effectiveIp ? false : agent,
+          agent: effectiveIp ? getPinnedAgent(isHttps, effectiveIp) : agent,
           headers,
-          timeout: 12000
+          timeout: 15000
         };
-        if (effectiveIp) {
-          reqOptions.lookup = (_hostname, opts, cb) => {
-            if (typeof opts === 'function') {
-              return opts(null, effectiveIp, 4);
-            }
-            if (opts && opts.all) {
-              return cb(null, [{ address: effectiveIp, family: 4 }]);
-            }
-            return cb(null, effectiveIp, 4);
-          };
-          if (isHttps) {
-            reqOptions.servername = parsed.hostname;
-          }
+        if (effectiveIp && isHttps) {
+          reqOptions.servername = parsed.hostname;
         }
 
         const req = client.get(targetUrl, reqOptions, (res) => {
@@ -3004,6 +3055,9 @@ class DownloadTask {
             if (this.hlsAborted || this.status !== 'downloading') {
               req.destroy();
               return;
+            }
+            if (typeof extraHeaders.onChunk === 'function') {
+              extraHeaders.onChunk(chunk.length);
             }
             chunks.push(chunk);
           });
@@ -3352,10 +3406,14 @@ class DownloadTask {
       this.downloaded = 0;
       this.total = 0;
       let completedCount = 0;
+      let completedBytes = 0;
       let cursor = 0;
+      const workerCount = Math.min(16, hlsSegments.length);
+      let activeLimit = workerCount;
 
-      const worker = async () => {
+      const worker = async (workerIdx) => {
         while (!this.hlsAborted && this.status === 'downloading') {
+          if (workerIdx >= activeLimit) break;
           const segIdx = cursor++;
           if (segIdx >= hlsSegments.length) break;
           const seg = hlsSegments[segIdx];
@@ -3363,10 +3421,18 @@ class DownloadTask {
 
           let segSuccess = false;
           let lastErr = null;
-          for (let attempt = 1; attempt <= 4; attempt++) {
+          for (let attempt = 1; attempt <= 5; attempt++) {
             if (this.hlsAborted || this.status !== 'downloading') return;
+            let attemptBytes = 0;
             try {
-              const res = await this.fetchBuffer(seg.url, seg.byteRange ? { range: seg.byteRange } : {});
+              const reqMeta = {
+                onChunk: (n) => {
+                  attemptBytes += n;
+                  this.downloaded += n;
+                }
+              };
+              if (seg.byteRange) reqMeta.range = seg.byteRange;
+              const res = await this.fetchBuffer(seg.url, reqMeta);
               let outBuf = res.buffer;
               if (seg.keyInfo && seg.keyInfo.method === 'AES-128') {
                 const keyBuf = keyCache.get(seg.keyInfo.keyUrl);
@@ -3382,13 +3448,28 @@ class DownloadTask {
               }
               outBuf = stripDisguisedTsHeader(outBuf);
               await fs.promises.writeFile(segPath, outBuf);
-              this.downloaded += outBuf.length;
+              const diff = outBuf.length - attemptBytes;
+              if (diff !== 0) {
+                this.downloaded = Math.max(0, this.downloaded + diff);
+              }
+              completedBytes += outBuf.length;
               segSuccess = true;
               break;
             } catch (err) {
+              if (attemptBytes > 0) {
+                this.downloaded = Math.max(0, this.downloaded - attemptBytes);
+              }
               lastErr = err;
               if (this.hlsAborted || this.status !== 'downloading') return;
-              await new Promise((r) => setTimeout(r, 400 * attempt));
+              const msg = err && err.message ? String(err.message) : '';
+              if (/HTTP (429|503)\b/i.test(msg)) {
+                activeLimit = Math.max(4, Math.floor(activeLimit / 2));
+              }
+              const isRateOrTimeout = /HTTP (429|503)|ETIMEDOUT|timeout/i.test(msg);
+              const delayMs = isRateOrTimeout
+                ? Math.min(8000, 800 * Math.pow(2, attempt - 1)) + Math.floor(Math.random() * 400)
+                : 400 * attempt + Math.floor(Math.random() * 250);
+              await new Promise((r) => setTimeout(r, delayMs));
             }
           }
 
@@ -3397,7 +3478,8 @@ class DownloadTask {
           }
 
           completedCount++;
-          this.total = Math.round((this.downloaded / completedCount) * hlsSegments.length);
+          const estTotal = Math.round((completedBytes / completedCount) * hlsSegments.length);
+          this.total = Math.max(this.downloaded, estTotal);
           const bIdx = Math.min(BUCKETS - 1, Math.floor(segIdx / bucketSize));
           bucketDone[bIdx]++;
           const bTot = bucketTotals[bIdx] || 1;
@@ -3407,8 +3489,7 @@ class DownloadTask {
         }
       };
 
-      const workerCount = Math.min(8, hlsSegments.length);
-      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      await Promise.all(Array.from({ length: workerCount }, (_, idx) => worker(idx)));
 
       if (this.hlsAborted || this.status !== 'downloading') return;
 
@@ -3633,7 +3714,12 @@ class DownloadTask {
         '--no-simulate',
         '--no-playlist',
         '--continue',
-        '--concurrent-fragments', '8',
+        '--concurrent-fragments', '16',
+        '--http-chunk-size', '10M',
+        '--socket-timeout', '15',
+        '--retries', '10',
+        '--fragment-retries', '10',
+        '--buffer-size', '16K',
         '--no-mtime',
         '--progress-template', 'download:IDMLITE_PROG|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress._percent_str)s',
         '--print', 'after_move:IDMLITE_FINAL|%(filepath)s',
@@ -3693,7 +3779,7 @@ class DownloadTask {
           const validTot = (!Number.isNaN(tot) && tot > 0) ? tot : ((!Number.isNaN(est) && est > 0) ? est : 0);
           if (!Number.isNaN(dl) && dl >= 0) this.downloaded = Math.round(dl);
           if (validTot > 0) this.total = Math.round(validTot);
-          if (!Number.isNaN(spd) && spd >= 0) this.speed = Math.round(spd);
+          if (!Number.isNaN(spd) && spd > 0) this.speed = Math.round(spd);
           this.statusNote = '';
 
           const pct = this.total > 0
@@ -3955,12 +4041,24 @@ class DownloadTask {
 
   startSpeedTracker() {
     if (this.speedInterval) clearInterval(this.speedInterval);
+    this.zeroSpeedTicks = 0;
+    this.smoothedSpeed = 0;
 
     this.speedInterval = setInterval(() => {
       if (this.status === 'downloading') {
         const currentBytes = this.downloaded;
         if (!this.childProcess) {
-          this.speed = Math.max(0, currentBytes - this.lastBytes);
+          const instantSpeed = Math.max(0, currentBytes - this.lastBytes);
+          if (instantSpeed === 0) {
+            this.zeroSpeedTicks++;
+            this.smoothedSpeed = this.zeroSpeedTicks >= 3 ? 0 : Math.round(this.smoothedSpeed * 0.5);
+          } else {
+            this.zeroSpeedTicks = 0;
+            this.smoothedSpeed = this.smoothedSpeed > 0
+              ? Math.round(this.smoothedSpeed * 0.65 + instantSpeed * 0.35)
+              : instantSpeed;
+          }
+          this.speed = this.smoothedSpeed;
         }
         this.lastBytes = currentBytes;
         this.sendProgress();
@@ -4122,11 +4220,13 @@ ipcMain.handle('save-app-config', (event, newConfig) => {
   }
   if (newConfig.startWithWindows !== undefined) {
     startWithWindows = newConfig.startWithWindows; // Update in-memory variable first
-    app.setLoginItemSettings({
-      openAtLogin: startWithWindows,
-      path: app.getPath('exe'),
-      args: startWithWindows ? ['--hidden'] : []
-    });
+    if (app.isPackaged) {
+      app.setLoginItemSettings({
+        openAtLogin: startWithWindows,
+        path: app.getPath('exe'),
+        args: startWithWindows ? ['--hidden'] : []
+      });
+    }
   }
   saveConfig(); // Persist all settings including startWithWindows
 

@@ -1,4 +1,15 @@
 (() => {
+  const __host = ((window.location && window.location.hostname) || '').toLowerCase();
+  if (
+    __host === 'challenges.cloudflare.com' ||
+    __host.endsWith('.challenges.cloudflare.com') ||
+    __host.endsWith('.cloudflarecaptcha.com') ||
+    __host.endsWith('.hcaptcha.com') ||
+    __host.endsWith('.recaptcha.net') ||
+    (__host === 'www.google.com' && ((window.location && window.location.pathname) || '').startsWith('/recaptcha/'))
+  ) {
+    return;
+  }
   if (window.__idmlitePageHookLoaded) return;
   window.__idmlitePageHookLoaded = true;
 

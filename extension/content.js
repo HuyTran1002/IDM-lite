@@ -1095,7 +1095,7 @@
 
   function hasDownloadableSource(video, remoteMeta = null) {
     if (remoteMeta) {
-      if (remoteMeta.isProtectedPlayer) return false;
+      if (remoteMeta.isProtectedPlayer || isUnsupportedStreamUrl(remoteMeta.referrer)) return false;
       const permalink =
         remoteMeta.isMajorPlatform && remoteMeta.permalink ? remoteMeta.permalink : window.location.href;
       if (isMajorVideoPlatform(permalink)) return true;
@@ -1104,8 +1104,7 @@
       if (directUrls.some((u) => u && !isAdNetworkUrl(u) && !isUnsupportedStreamUrl(u))) return true;
       if (remoteMeta.hasLocalStreams) return true;
 
-      const remoteOrigin = remoteMeta.origin || '';
-      return sniffedMedia.some((m) => isStreamMatchingRemoteOrigin(m, remoteOrigin));
+      return sniffedMedia.some((m) => m && m.url && !isAdNetworkUrl(m.url) && !isUnsupportedStreamUrl(m.url));
     }
 
     if (isProtectedPlayerFrame()) return false;
@@ -1164,9 +1163,10 @@
       const remoteOrigin = remoteMeta && remoteMeta.origin && remoteMeta.origin !== window.location.origin
         ? remoteMeta.origin
         : '';
-      const matchedStreams = remoteOrigin
+      const originFiltered = remoteOrigin
         ? sniffedMedia.filter((m) => isStreamMatchingRemoteOrigin(m, remoteOrigin) || !getOriginSafe(m?.initiator))
         : sniffedMedia;
+      const matchedStreams = originFiltered.length > 0 ? originFiltered : sniffedMedia;
       for (const m of matchedStreams) {
         if (!m || !m.url || isAdNetworkUrl(m.url)) continue;
         const cand = {

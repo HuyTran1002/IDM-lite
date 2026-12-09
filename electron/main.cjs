@@ -681,11 +681,11 @@ function buildExtensionStatus() {
     health = 'disabled';
   } else if (anyLegacy) {
     health = 'legacy_only';
-  } else if (hasHeartbeat) {
+  } else if (browsers.length === 0 && hasHeartbeat) {
     health = 'ok';
   }
 
-  const installedVer = lastSeenExtensionVersion || anyStore?.version || anyLegacy?.version || '';
+  const installedVer = anyStore?.version || anyLegacy?.version || (browsers.length === 0 && hasHeartbeat ? lastSeenExtensionVersion : '');
   const source = anyStore ? 'store' : (anyLegacy ? 'unpacked' : '');
   const needsUpdate = Boolean(installedVer && installedVer !== extensionVersion);
   const legacyBrowsers = browsers.filter((b) => b.status === 'duplicate' || b.status === 'legacy_only').map((b) => b.browser);

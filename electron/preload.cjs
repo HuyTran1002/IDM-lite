@@ -88,6 +88,7 @@ contextBridge.exposeInMainWorld('api', {
   checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
   getVersion: () => ipcRenderer.invoke('get-version'),
   getExtensionStatus: () => ipcRenderer.invoke('get-extension-status'),
+  openBrowserExtensionPage: (opts) => ipcRenderer.invoke('open-browser-extension-page', opts),
   onExtensionStatusUpdate: (callback) => {
     const subscription = (event, value) => callback(event, value);
     ipcRenderer.on('extension-status-update', subscription);

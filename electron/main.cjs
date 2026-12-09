@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, Menu, Tray, dialog, session, net, Notification } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, Menu, Tray, dialog, session, net, Notification, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const https = require('https');
@@ -488,15 +488,21 @@ let promptWindow;
 let pendingPromptData = null;
 let server;
 let tray = null;
+let lastPromptUrl = '';
+let lastPromptAt = 0;
 
 // Interception and extensions config
 let isInterceptionEnabled = true;
 let interceptedExtensions = ['zip', 'rar', '7z', 'exe', 'msi', 'dmg', 'pkg', 'deb', 'sh', 'apk', 'iso', 'bin', 'tar', 'gz', 'bz2', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'mp4', 'mkv', 'avi', 'mov', 'wmv', 'mp3', 'wav', 'flac', 'm4a'];
 let startWithWindows = false; // Persisted to config.json; used to reliably track startup state
 
+const CHROME_WEBSTORE_EXT_ID = 'hgpcjlbbcjkjanibokjllpdnajnlkedo';
 let extensionVersion = '1.1.1'; // Fallback
 let lastSeenExtensionVersion = '';
 let lastExportedExtensionDir = '';
+let lastExtensionHeartbeatAt = 0;
+let lastExtensionFocusCheckAt = 0;
+let delayedExtensionCheckTimer = null;
 
 function loadExtensionVersion() {
   try {
@@ -524,7 +530,7 @@ function readManifestVersionFromDir(dirPath) {
     const manifestFile = path.join(dirPath, 'manifest.json');
     if (!fs.existsSync(manifestFile)) return null;
     const data = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
-    if (data && data.version && (!data.name || String(data.name).toLowerCase().includes('idm lite'))) {
+    if (data && data.version && data.name && String(data.name).toLowerCase().includes('idm lite')) {
       return { version: String(data.version).trim(), path: dirPath };
     }
   } catch {
@@ -533,70 +539,173 @@ function readManifestVersionFromDir(dirPath) {
   return null;
 }
 
-function detectInstalledExtensionOnDisk() {
-  try {
-    if (lastExportedExtensionDir) {
-      const saved = readManifestVersionFromDir(lastExportedExtensionDir);
-      if (saved) return saved;
-    }
+function scanBrowserExtensionsOnDisk() {
+  const storeMatches = [];
+  const legacyMatches = [];
+  const browsers = [];
 
+  try {
     const localAppData = process.env.LOCALAPPDATA || '';
-    if (localAppData) {
-      const browserUserDataRoots = [
-        path.join(localAppData, 'Google', 'Chrome', 'User Data'),
-        path.join(localAppData, 'Microsoft', 'Edge', 'User Data'),
-        path.join(localAppData, 'CocCoc', 'Browser', 'User Data'),
-        path.join(localAppData, 'BraveSoftware', 'Brave-Browser', 'User Data')
-      ];
-      const profileNames = ['Default', 'Profile 1', 'Profile 2', 'Profile 3', 'Profile 4', 'Profile 5'];
-      for (const root of browserUserDataRoots) {
-        if (!fs.existsSync(root)) continue;
-        for (const prof of profileNames) {
-          const prefsPath = path.join(root, prof, 'Preferences');
+    if (!localAppData) return { storeMatches, legacyMatches, browsers };
+
+    const browserConfigs = [
+      { name: 'Chrome', root: path.join(localAppData, 'Google', 'Chrome', 'User Data') },
+      { name: 'Edge', root: path.join(localAppData, 'Microsoft', 'Edge', 'User Data') },
+      { name: 'Cốc Cốc', root: path.join(localAppData, 'CocCoc', 'Browser', 'User Data') },
+      { name: 'Brave', root: path.join(localAppData, 'BraveSoftware', 'Brave-Browser', 'User Data') }
+    ];
+    const defaultProfiles = ['Default', 'Profile 1', 'Profile 2', 'Profile 3', 'Profile 4', 'Profile 5'];
+
+    for (const { name: browserName, root } of browserConfigs) {
+      if (!fs.existsSync(root)) continue;
+      let browserStore = null;
+      let browserLegacy = null;
+
+      let profileNames = defaultProfiles;
+      try {
+        const discovered = fs.readdirSync(root, { withFileTypes: true })
+          .filter((d) => d.isDirectory() && /^(Default|Profile \d+)$/i.test(d.name))
+          .map((d) => d.name);
+        if (discovered.length > 0) profileNames = discovered;
+      } catch {
+        // Fallback to default profile names
+      }
+
+      for (const prof of profileNames) {
+        const seenExtIds = new Set();
+        for (const prefFileName of ['Secure Preferences', 'Preferences']) {
+          const prefsPath = path.join(root, prof, prefFileName);
           if (!fs.existsSync(prefsPath)) continue;
           try {
             const raw = fs.readFileSync(prefsPath, 'utf8');
-            if (!raw.includes('IDM Lite')) continue;
+            if (!raw.includes(CHROME_WEBSTORE_EXT_ID) && !raw.toLowerCase().includes('idm lite') && !raw.includes('"location":4')) continue;
             const prefs = JSON.parse(raw);
             const settings = prefs?.extensions?.settings;
             if (!settings || typeof settings !== 'object') continue;
-            for (const extEntry of Object.values(settings)) {
-              if (!extEntry || !extEntry.path) continue;
+
+            for (const [extId, extEntry] of Object.entries(settings)) {
+              if (!extEntry || seenExtIds.has(extId)) continue;
+              const isStoreExt = extId === CHROME_WEBSTORE_EXT_ID;
+              if (isStoreExt && !extEntry.manifest?.version && !extEntry.path && extEntry.location == null) continue;
               const extName = String(extEntry.manifest?.name || '').toLowerCase();
-              if (!extName.includes('idm lite')) continue;
-              const resolved = readManifestVersionFromDir(extEntry.path);
-              if (resolved) return resolved;
+              let dirInfo = null;
+              if (!isStoreExt && !extName.includes('idm lite')) {
+                if (!extEntry.path || !path.isAbsolute(extEntry.path)) continue;
+                dirInfo = readManifestVersionFromDir(extEntry.path);
+                if (!dirInfo) continue;
+              }
+
+              seenExtIds.add(extId);
+              const hasDisableReasons = Array.isArray(extEntry.disable_reasons)
+                ? extEntry.disable_reasons.length > 0
+                : Boolean(extEntry.disable_reasons);
+              const enabled = extEntry.state !== 0 && !hasDisableReasons;
+              if (isStoreExt) {
+                const ver = String(extEntry.manifest?.version || '').trim();
+                const item = {
+                  id: extId,
+                  browser: browserName,
+                  profile: prof,
+                  version: ver,
+                  enabled,
+                  state: extEntry.state,
+                  path: extEntry.path || ''
+                };
+                storeMatches.push(item);
+                if (!browserStore || enabled) browserStore = item;
+              } else {
+                if (!dirInfo && extEntry.path) {
+                  dirInfo = readManifestVersionFromDir(extEntry.path);
+                }
+                const ver = dirInfo?.version || String(extEntry.manifest?.version || '').trim();
+                const item = {
+                  id: extId,
+                  browser: browserName,
+                  profile: prof,
+                  version: ver,
+                  enabled,
+                  state: extEntry.state,
+                  path: extEntry.path || ''
+                };
+                legacyMatches.push(item);
+                if (!browserLegacy || enabled) browserLegacy = item;
+              }
             }
           } catch {
             // Ignore unreadable profile Preferences
           }
         }
       }
-    }
 
-    const fallbackDirs = [
-      path.join(path.dirname(app.getPath('exe')), '..', 'idmlite-extension'),
-      'D:\\Program Files\\idmlite-extension',
-      'C:\\Program Files\\idmlite-extension'
-    ];
-    for (const dir of fallbackDirs) {
-      const resolved = readManifestVersionFromDir(dir);
-      if (resolved) return resolved;
+      let status = 'missing';
+      if (browserStore && browserLegacy) {
+        status = 'duplicate';
+      } else if (browserStore) {
+        status = browserStore.enabled ? 'ok' : 'disabled';
+      } else if (browserLegacy) {
+        status = 'legacy_only';
+      }
+
+      browsers.push({
+        browser: browserName,
+        status,
+        storeVersion: browserStore?.version || '',
+        storeProfile: browserStore?.profile || '',
+        legacyVersion: browserLegacy?.version || '',
+        legacyPath: browserLegacy?.path || '',
+        legacyId: browserLegacy?.id || '',
+        legacyProfile: browserLegacy?.profile || ''
+      });
     }
   } catch {
     // Ignore disk scan failure
   }
-  return null;
+
+  return { storeMatches, legacyMatches, browsers };
 }
 
 function buildExtensionStatus() {
-  const onDisk = detectInstalledExtensionOnDisk();
-  const installedVer = lastSeenExtensionVersion || (onDisk ? onDisk.version : '');
+  const { storeMatches, legacyMatches, browsers } = scanBrowserExtensionsOnDisk();
+  const hasHeartbeat = Boolean(lastSeenExtensionVersion && (Date.now() - lastExtensionHeartbeatAt < 10 * 60 * 1000));
+  const enabledStore = storeMatches.find((m) => m.enabled);
+  const disabledStore = storeMatches.find((m) => !m.enabled) || null;
+  const anyStore = enabledStore || storeMatches[0] || null;
+  const anyLegacy = legacyMatches.find((m) => m.enabled) || legacyMatches[0] || null;
+
+  let health = 'missing';
+  if (browsers.some((b) => b.status === 'duplicate') || (storeMatches.length > 0 && legacyMatches.some((l) => l.enabled))) {
+    health = 'duplicate';
+  } else if (enabledStore) {
+    health = 'ok';
+  } else if (anyStore) {
+    health = 'disabled';
+  } else if (anyLegacy) {
+    health = 'legacy_only';
+  } else if (hasHeartbeat) {
+    health = 'ok';
+  }
+
+  const installedVer = lastSeenExtensionVersion || anyStore?.version || anyLegacy?.version || '';
+  const source = anyStore ? 'store' : (anyLegacy ? 'unpacked' : '');
   const needsUpdate = Boolean(installedVer && installedVer !== extensionVersion);
+  const legacyBrowsers = browsers.filter((b) => b.status === 'duplicate' || b.status === 'legacy_only').map((b) => b.browser);
+  const disabledBrowsers = browsers.filter((b) => b.status === 'disabled').map((b) => b.browser);
+
   return {
     bundledVersion: extensionVersion,
     installedVersion: installedVer || 'Chưa nhận diện',
-    detectedPath: onDisk ? onDisk.path : (lastExportedExtensionDir || ''),
+    detectedPath: anyLegacy?.path || anyStore?.path || lastExportedExtensionDir || '',
+    source,
+    health,
+    browsers,
+    legacyBrowsers,
+    legacyBrowser: anyLegacy?.browser || '',
+    legacyPath: anyLegacy?.path || '',
+    legacyId: anyLegacy?.id || '',
+    legacyProfile: anyLegacy?.profile || '',
+    disabledBrowsers,
+    disabledBrowser: disabledStore?.browser || '',
+    disabledProfile: disabledStore?.profile || '',
     needsUpdate
   };
 }
@@ -702,6 +811,28 @@ function createWindow() {
 
   mainWindow.setMenuBarVisibility(false);
 
+  mainWindow.on('focus', () => {
+    const now = Date.now();
+    if (now - lastExtensionFocusCheckAt < 3000) return;
+    lastExtensionFocusCheckAt = now;
+    if (delayedExtensionCheckTimer) {
+      clearTimeout(delayedExtensionCheckTimer);
+      delayedExtensionCheckTimer = null;
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      const status = buildExtensionStatus();
+      mainWindow.webContents.send('extension-status-update', status);
+      if (status.health !== 'ok') {
+        delayedExtensionCheckTimer = setTimeout(() => {
+          delayedExtensionCheckTimer = null;
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('extension-status-update', buildExtensionStatus());
+          }
+        }, 2500);
+      }
+    }
+  });
+
   mainWindow.on('close', (event) => {
     if (!app.isQuitting) {
       event.preventDefault();
@@ -710,6 +841,10 @@ function createWindow() {
   });
 
   mainWindow.on('closed', () => {
+    if (delayedExtensionCheckTimer) {
+      clearTimeout(delayedExtensionCheckTimer);
+      delayedExtensionCheckTimer = null;
+    }
     mainWindow = null;
   });
 }
@@ -793,6 +928,19 @@ function createTray() {
 }
 
 function openPromptWindow(urlOrData, fileName, cookies, referrer, userAgent) {
+  const incomingUrl = (typeof urlOrData === 'object' && urlOrData !== null)
+    ? (urlOrData.url || '')
+    : (urlOrData || '');
+  const now = Date.now();
+  if (incomingUrl && incomingUrl === lastPromptUrl && (now - lastPromptAt) < 2000) {
+    if (promptWindow && !promptWindow.isDestroyed()) {
+      promptWindow.focus();
+    }
+    return;
+  }
+  lastPromptUrl = incomingUrl;
+  lastPromptAt = now;
+
   if (promptWindow) {
     try {
       promptWindow.close();
@@ -1135,6 +1283,7 @@ function startHttpServer() {
       if (extVer) {
         const oldVersion = lastSeenExtensionVersion;
         lastSeenExtensionVersion = extVer;
+        lastExtensionHeartbeatAt = Date.now();
 
         if (mainWindow && !mainWindow.isDestroyed()) {
           const status = buildExtensionStatus();
@@ -4209,6 +4358,26 @@ ipcMain.handle('get-version', () => {
 
 ipcMain.handle('get-extension-status', () => {
   return buildExtensionStatus();
+});
+
+ipcMain.handle('open-browser-extension-page', (event, opts = {}) => {
+  const browser = opts?.browser || 'Chrome';
+  const extId = opts?.extId || '';
+  const schemeMap = {
+    Chrome: 'chrome',
+    Edge: 'edge',
+    'Cốc Cốc': 'coccoc',
+    Brave: 'brave'
+  };
+  const scheme = schemeMap[browser] || 'chrome';
+  const targetUrl = extId ? `${scheme}://extensions/?id=${extId}` : `${scheme}://extensions/`;
+
+  try {
+    clipboard.writeText(targetUrl);
+  } catch {
+    // Ignore clipboard error
+  }
+  return { success: true, copied: true, url: targetUrl, browser };
 });
 
 ipcMain.handle('save-app-config', (event, newConfig) => {

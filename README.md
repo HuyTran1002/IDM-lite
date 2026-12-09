@@ -21,7 +21,7 @@
 
 ## 💾 Hướng dẫn cài đặt ứng dụng IDM Lite
 
-1. Tải về file cài đặt mới nhất: **`IDMLite Setup 1.0.1.exe`** (ở phần Releases).
+1. Tải về file cài đặt mới nhất: **`IDMLite Setup 1.1.2.exe`** (ở phần Releases).
 2. Nhấp đúp vào file cài đặt.
 3. Chọn ngôn ngữ hiển thị (Tiếng Việt/Tiếng Anh).
 4. Chọn thư mục cài đặt mong muốn (mặc định sẽ cài đặt vào thư mục cá nhân của người dùng để tránh đòi hỏi quyền Admin gây chậm máy).
@@ -31,28 +31,19 @@
 
 ## 🔌 Hướng dẫn cài đặt Chrome Extension (Tích hợp trình duyệt)
 
-Để IDM Lite tự động bắt link khi bạn bấm tải xuống trên trình duyệt Chrome, Edge hoặc Cốc Cốc, hãy làm theo các bước đơn giản sau:
+Để IDM Lite tự động bắt link và bắt video khi bạn duyệt web trên Chrome, Cốc Cốc, Edge hoặc Brave:
 
-### Bước 1: Tải thư mục Extension từ ứng dụng
-1. Mở ứng dụng **IDM Lite** lên.
-2. Bấm vào biểu tượng bánh răng **Cài đặt** (Settings) ở góc trên bên phải.
-3. Chuyển sang tab **Browser Intercept** (Tích hợp trình duyệt).
-4. Nhấn nút **Tải Thư Mục Extension Về Máy**.
-5. Một hộp thoại sẽ hiện lên, bạn chọn nơi muốn lưu thư mục extension này (ví dụ: **Desktop** hoặc thư mục **Documents** của bạn) và nhấn **Select Folder**.
-6. Thư mục có tên `idmlite-extension` sẽ được tạo và tự động mở ra.
+### Cách 1: Cài đặt tự động / 1-click từ Chrome Web Store (Khuyên dùng)
+1. Khi bạn cài đặt **IDM Lite** bằng bộ cài Windows (`IDMLite Setup 1.1.2.exe`), bộ cài sẽ tự động đăng ký tiện ích với trình duyệt. Khi mở trình duyệt lên, chỉ cần bấm **Bật tiện ích (Enable extension)** khi được hỏi.
+2. Hoặc cài trực tiếp bằng 1 cú nhấp chuột tại Chrome Web Store:
+   👉 **https://chromewebstore.google.com/detail/hgpcjlbbcjkjanibokjllpdnajnlkedo**
 
-### Bước 2: Nạp Extension vào trình duyệt Chrome
-1. Mở trình duyệt Chrome lên, truy cập đường dẫn sau bằng cách gõ vào thanh địa chỉ:
-   ```
-   chrome://extensions/
-   ```
-   và nhấn **Enter**.
-2. Ở góc trên cùng bên phải của trang quản lý Extension, hãy **bật công tắc "Chế độ dành cho nhà phát triển" (Developer mode)**.
-3. Ở góc trên cùng bên trái, bấm nút **"Tải tiện ích đã giải nén" (Load unpacked)**.
-4. Chọn thư mục `idmlite-extension` mà bạn vừa tải về ở **Bước 1** rồi bấm **Select Folder**.
-5. Extension **"IDM Lite Integration Module"** sẽ xuất hiện và hoạt động ngay lập tức!
+### Cách 2: Cài đặt thủ công / Offline (Load unpacked)
+Nếu dùng trình duyệt không hỗ trợ Store hoặc cài offline:
+1. Mở **IDM Lite → Cài đặt → Chrome Extension**, mở mục **Cài đặt thủ công / Offline (Load Unpacked)** và bấm **Tải Thư Mục Extension Về Máy**.
+2. Truy cập `chrome://extensions/`, bật **Developer mode**, chọn **Load unpacked** và trỏ tới thư mục `idmlite-extension` vừa xuất.
 
-Bây giờ bạn có thể truy cập bất kỳ trang web nào, bấm vào link tải xuống (các file có đuôi trùng với cấu hình cài đặt của bạn), IDM Lite sẽ tự động bắt link và mở cửa sổ tải siêu tốc!
+Bây giờ bạn có thể truy cập bất kỳ trang web nào, bấm vào link tải xuống hoặc phát video, IDM Lite sẽ tự động bắt link và mở cửa sổ tải siêu tốc!
 
 ---
 

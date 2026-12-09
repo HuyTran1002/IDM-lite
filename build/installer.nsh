@@ -6,6 +6,9 @@
 !include "LogicLib.nsh"
 !include "nsDialogs.nsh"
 
+!define EXT_ID "hgpcjlbbcjkjanibokjllpdnajnlkedo"
+!define EXT_UPDATE_URL "https://clients2.google.com/service/update2/crx"
+
 ; ── Installer-only code (skip when building the uninstaller) ──────────────────
 !ifndef BUILD_UNINSTALLER
 
@@ -73,11 +76,21 @@ FunctionEnd
       FileOpen $0 "$APPDATA\IDMLite\startup_requested.flag" w
       FileClose $0
     ${EndIf}
+
+    ; Auto-register IDM Lite Chrome Web Store extension for Chromium browsers (per-user HKCU)
+    WriteRegStr HKCU "Software\Google\Chrome\Extensions\${EXT_ID}" "update_url" "${EXT_UPDATE_URL}"
+    WriteRegStr HKCU "Software\Microsoft\Edge\Extensions\${EXT_ID}" "update_url" "${EXT_UPDATE_URL}"
+    WriteRegStr HKCU "Software\CocCoc\Browser\Extensions\${EXT_ID}" "update_url" "${EXT_UPDATE_URL}"
+    WriteRegStr HKCU "Software\BraveSoftware\Brave-Browser\Extensions\${EXT_ID}" "update_url" "${EXT_UPDATE_URL}"
   !endif
 !macroend
 
-; On uninstall: remove startup registry entry and leftover flag file
+; On uninstall: remove startup registry entry, leftover flag file, and browser extension keys
 !macro customUnInstall
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "IDMLite"
   Delete "$APPDATA\IDMLite\startup_requested.flag"
+  DeleteRegKey HKCU "Software\Google\Chrome\Extensions\${EXT_ID}"
+  DeleteRegKey HKCU "Software\Microsoft\Edge\Extensions\${EXT_ID}"
+  DeleteRegKey HKCU "Software\CocCoc\Browser\Extensions\${EXT_ID}"
+  DeleteRegKey HKCU "Software\BraveSoftware\Brave-Browser\Extensions\${EXT_ID}"
 !macroend

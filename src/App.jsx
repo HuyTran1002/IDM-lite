@@ -24,6 +24,8 @@ import {
   Globe
 } from 'lucide-react'
 
+const CHROME_WEBSTORE_URL = 'https://chromewebstore.google.com/detail/hgpcjlbbcjkjanibokjllpdnajnlkedo';
+
 // Initial mock data
 const INITIAL_DOWNLOADS = [
   {
@@ -293,14 +295,90 @@ function App() {
   const [updateProgress, setUpdateProgress] = useState({ percent: 0, transferred: 0, total: 0, speed: 0 });
   const [updateError, setUpdateError] = useState('');
   const [updateFeedback, setUpdateFeedback] = useState(null);
-  const [appVersion, setAppVersion] = useState('1.1.1');
+  const [appVersion, setAppVersion] = useState('1.1.2');
   const [extensionStatus, setExtensionStatus] = useState({
     bundledVersion: '1.1.1',
     installedVersion: 'Chưa nhận diện',
     detectedPath: '',
+    source: '',
+    health: 'ok',
+    browsers: [],
+    legacyBrowsers: [],
+    legacyBrowser: '',
+    legacyPath: '',
+    legacyId: '',
+    legacyProfile: '',
+    disabledBrowsers: [],
+    disabledBrowser: '',
+    disabledProfile: '',
     needsUpdate: false
   });
   const [extensionExportMsg, setExtensionExportMsg] = useState(null);
+  const [extensionNoticeDismissed, setExtensionNoticeDismissed] = useState(false);
+  const [extActionGuide, setExtActionGuide] = useState(null);
+
+  const openChromeWebStore = () => {
+    if (window.api?.openReleaseUrl) {
+      window.api.openReleaseUrl(CHROME_WEBSTORE_URL);
+    } else {
+      window.open(CHROME_WEBSTORE_URL, '_blank');
+    }
+  };
+
+  const handleOpenExtPage = async (browser, profile, extId, mode = 'remove') => {
+    if (!window.api?.openBrowserExtensionPage) return;
+    const res = await window.api.openBrowserExtensionPage({ browser, profile, extId });
+    if (res?.url) {
+      setExtActionGuide({ url: res.url, browser: res.browser || browser, mode });
+    }
+  };
+
+  const renderExtActionGuideBox = () => {
+    if (!extActionGuide) return null;
+    const isEnable = extActionGuide.mode === 'enable';
+    return (
+      <div style={{
+        marginTop: '6px',
+        padding: '8px 10px',
+        borderRadius: '6px',
+        background: 'rgba(0, 230, 118, 0.08)',
+        border: '1px solid rgba(0, 230, 118, 0.35)',
+        fontSize: '11px',
+        lineHeight: 1.45,
+        color: '#d1fae5'
+      }}>
+        <div style={{ fontWeight: 700, color: '#00e676', marginBottom: '3px' }}>
+          ✓ Đã copy link vào clipboard!
+        </div>
+        <div style={{ marginBottom: '4px', wordBreak: 'break-all' }}>
+          <code style={{ color: '#fff', background: 'rgba(0,0,0,0.35)', padding: '2px 5px', borderRadius: '4px' }}>
+            {extActionGuide.url}
+          </code>
+        </div>
+        <div>
+          {isEnable
+            ? `Mở ${extActionGuide.browser} → bấm thanh địa chỉ → Ctrl+V → Enter → gạt công tắc Bật ở đầu trang.`
+            : `Mở ${extActionGuide.browser} → bấm thanh địa chỉ → Ctrl+V → Enter → bấm nút Xóa tiện ích ở cuối trang (chỉ mở đúng bản cũ, không sợ xóa nhầm bản Store).`}
+        </div>
+      </div>
+    );
+  };
+
+  const applyExtensionStatus = (status) => {
+    if (!status) return;
+    setExtensionStatus(status);
+    if (status.health === 'ok' && !status.needsUpdate) {
+      setExtensionNoticeDismissed(false);
+      setExtActionGuide(null);
+    }
+  };
+
+  const handleRecheckExtension = async () => {
+    if (isDesktop && window.api?.getExtensionStatus) {
+      const status = await window.api.getExtensionStatus();
+      applyExtensionStatus(status);
+    }
+  };
 
   // Fetch app version and extension status on mount
   useEffect(() => {
@@ -312,7 +390,7 @@ function App() {
       }
       if (window.api.getExtensionStatus) {
         window.api.getExtensionStatus().then((status) => {
-          setExtensionStatus(status);
+          applyExtensionStatus(status);
         });
       }
     }
@@ -322,7 +400,7 @@ function App() {
   useEffect(() => {
     if (isDesktop && window.api.onExtensionStatusUpdate) {
       const unsubscribe = window.api.onExtensionStatusUpdate((event, status) => {
-        setExtensionStatus(status);
+        applyExtensionStatus(status);
       });
       return () => unsubscribe();
     }
@@ -1015,8 +1093,8 @@ function App() {
         </div>
       </header>
 
-      {/* Bottom-right corner floating notifications: App Update available & Extension Version Mismatch */}
-      {((updateInfo && updateState === 'available') || extensionStatus.needsUpdate || extensionExportMsg) && (
+      {/* Bottom-right corner floating notifications: App Update available & Extension Health / Version */}
+      {((updateInfo && updateState === 'available') || (!extensionNoticeDismissed && (extensionStatus.health !== 'ok' || extensionStatus.needsUpdate)) || Boolean(extensionExportMsg)) && (
         <div style={{
           position: 'fixed',
           right: '20px',
@@ -1135,105 +1213,160 @@ function App() {
             </div>
           )}
 
-          {(extensionStatus.needsUpdate || extensionExportMsg) && (
-            <div style={{
-              background: 'linear-gradient(145deg, rgba(26, 23, 18, 0.98), rgba(16, 15, 18, 0.98))',
-              border: extensionExportMsg?.type === 'success'
-                ? '1px solid rgba(0, 230, 118, 0.5)'
-                : '1px solid rgba(255, 179, 0, 0.5)',
-              borderRadius: '12px',
-              padding: '13px 15px',
-              boxShadow: '0 14px 36px rgba(0, 0, 0, 0.65)',
-              backdropFilter: 'blur(12px)'
-            }}>
-              <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '10px' }}>
-                <div style={{ fontSize: '13px', fontWeight: 800, color: '#ffffff' }}>
-                  {extensionExportMsg?.type === 'success'
-                    ? '✓ Đã xuất Extension mới tích hợp sẵn!'
-                    : '⚠️ Phiên bản Extension chưa khớp!'}
-                </div>
-                <button
-                  onClick={() => {
-                    setExtensionStatus((prev) => ({ ...prev, needsUpdate: false }));
-                    setExtensionExportMsg(null);
-                  }}
-                  title="Bỏ qua"
-                  style={{
-                    background: 'transparent',
-                    border: 'none',
-                    color: 'var(--color-text-muted)',
-                    cursor: 'pointer',
-                    fontSize: '17px',
-                    lineHeight: 1,
-                    padding: '0 2px'
-                  }}
-                >
-                  ×
-                </button>
-              </div>
-              {extensionExportMsg?.type === 'success' ? (
-                <div style={{ fontSize: '11.5px', color: '#a7f3d0', marginTop: '6px', lineHeight: 1.45 }}>
-                  Đã lưu tại: <code style={{ color: '#fff' }}>{extensionExportMsg.path}</code>. Hãy mở <strong style={{ color: '#fff' }}>chrome://extensions/</strong> và bấm <strong style={{ color: '#fff' }}>Reload (Tải lại)</strong> hoặc nạp thư mục này.
-                </div>
-              ) : (
-                <>
-                  <div style={{ fontSize: '11.5px', color: 'var(--color-text-secondary)', marginTop: '5px', lineHeight: 1.45 }}>
-                    Extension trên máy: <strong style={{ color: '#fbbf24' }}>v{extensionStatus.installedVersion}</strong> khác với bản tích hợp mới trong app: <strong style={{ color: 'var(--idm-green)' }}>v{extensionStatus.bundledVersion}</strong>.
+          {((!extensionNoticeDismissed && (extensionStatus.health !== 'ok' || extensionStatus.needsUpdate)) || Boolean(extensionExportMsg)) && (() => {
+            const isSuccessExport = extensionExportMsg?.type === 'success';
+            const health = extensionStatus.health || 'ok';
+            const noticeByHealth = {
+              duplicate: {
+                title: '⚠️ Phát hiện 2 bản Extension bị trùng!',
+                color: '#ff9800',
+                body: `Đã có cả bản Store lẫn bản thủ công cũ trên ${extensionStatus.legacyBrowsers?.join(', ') || 'trình duyệt'}. Bấm nút bên dưới để copy link mở thẳng RIÊNG bản cũ → dán vào thanh địa chỉ để Xóa.`,
+                primaryLabel: 'Copy link Xóa bản cũ',
+                onPrimary: () => handleOpenExtPage(
+                  extensionStatus.legacyBrowser || extensionStatus.legacyBrowsers?.[0],
+                  extensionStatus.legacyProfile,
+                  extensionStatus.legacyId,
+                  'remove'
+                )
+              },
+              disabled: {
+                title: '⚠️ Extension đã cài nhưng đang bị Tắt!',
+                color: '#fbbf24',
+                body: `Extension đã tự cài trên ${extensionStatus.disabledBrowsers?.join(', ') || 'trình duyệt'} nhưng đang bị Tắt. Bấm nút bên dưới để copy link → dán vào thanh địa chỉ để Bật.`,
+                primaryLabel: 'Copy link Bật Extension',
+                onPrimary: () => handleOpenExtPage(
+                  extensionStatus.disabledBrowser || extensionStatus.disabledBrowsers?.[0],
+                  extensionStatus.disabledProfile,
+                  'hgpcjlbbcjkjanibokjllpdnajnlkedo',
+                  'enable'
+                )
+              },
+              missing: {
+                title: '⚠️ Chưa phát hiện Extension trên trình duyệt',
+                color: '#ff5252',
+                body: 'Nếu bạn chưa cài hoặc đã lỡ tay xóa extension, bấm nút bên dưới để cài lại bằng 1 click từ Chrome Web Store (sẽ tự bật ngay).',
+                primaryLabel: 'Mở Chrome Web Store',
+                onPrimary: openChromeWebStore
+              },
+              legacy_only: {
+                title: '⚠️ Đang dùng Extension thủ công bản cũ',
+                color: '#fbbf24',
+                body: 'Khuyên dùng bản chính thức trên Chrome Web Store để tự cập nhật 1-click, sau đó xóa bản Load unpacked cũ tại chrome://extensions/.',
+                primaryLabel: 'Mở Chrome Web Store',
+                onPrimary: openChromeWebStore
+              }
+            };
+            const activeNotice = noticeByHealth[health] || {
+              title: '⚠️ Phiên bản Extension chưa khớp!',
+              color: '#fbbf24',
+              body: `Extension trên máy: v${extensionStatus.installedVersion} khác với bản tích hợp mới trong app: v${extensionStatus.bundledVersion}.`,
+              primaryLabel: extensionStatus.source === 'store' ? 'Mở Chrome Web Store' : `⬇ Tải Extension mới (v${extensionStatus.bundledVersion})`,
+              onPrimary: async () => {
+                if (extensionStatus.source === 'store') {
+                  openChromeWebStore();
+                  return;
+                }
+                if (!window.api?.exportExtensionFolder) {
+                  setIsSettingsOpen(true);
+                  setSettingsTab('browser');
+                  return;
+                }
+                const res = await window.api.exportExtensionFolder();
+                if (res && res.success) {
+                  setExtensionExportMsg({ type: 'success', path: res.path });
+                } else if (res && res.error && !res.error.includes('hủy')) {
+                  setExtensionExportMsg({ type: 'error', message: res.error });
+                }
+              }
+            };
+
+            return (
+              <div style={{
+                background: 'linear-gradient(145deg, rgba(26, 23, 18, 0.98), rgba(16, 15, 18, 0.98))',
+                border: isSuccessExport
+                  ? '1px solid rgba(0, 230, 118, 0.5)'
+                  : `1px solid ${activeNotice.color}80`,
+                borderRadius: '12px',
+                padding: '13px 15px',
+                boxShadow: '0 14px 36px rgba(0, 0, 0, 0.65)',
+                backdropFilter: 'blur(12px)'
+              }}>
+                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '10px' }}>
+                  <div style={{ fontSize: '13px', fontWeight: 800, color: '#ffffff' }}>
+                    {isSuccessExport ? '✓ Đã xuất Extension mới tích hợp sẵn!' : activeNotice.title}
                   </div>
-                  {extensionExportMsg?.type === 'error' && (
-                    <div style={{ fontSize: '11px', color: '#ff8a80', marginTop: '4px' }}>
-                      {extensionExportMsg.message}
+                  <button
+                    onClick={() => {
+                      setExtensionNoticeDismissed(true);
+                      setExtensionExportMsg(null);
+                    }}
+                    title="Bỏ qua"
+                    style={{
+                      background: 'transparent',
+                      border: 'none',
+                      color: 'var(--color-text-muted)',
+                      cursor: 'pointer',
+                      fontSize: '17px',
+                      lineHeight: 1,
+                      padding: '0 2px'
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+                {isSuccessExport ? (
+                  <div style={{ fontSize: '11.5px', color: '#a7f3d0', marginTop: '6px', lineHeight: 1.45 }}>
+                    Đã lưu tại: <code style={{ color: '#fff' }}>{extensionExportMsg.path}</code>. Hãy mở <strong style={{ color: '#fff' }}>chrome://extensions/</strong> và bấm <strong style={{ color: '#fff' }}>Reload (Tải lại)</strong> hoặc nạp thư mục này.
+                  </div>
+                ) : (
+                  <>
+                    <div style={{ fontSize: '11.5px', color: 'var(--color-text-secondary)', marginTop: '5px', lineHeight: 1.45, wordBreak: 'break-word' }}>
+                      {activeNotice.body}
                     </div>
-                  )}
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '10px' }}>
-                    <button
-                      onClick={() => setExtensionStatus((prev) => ({ ...prev, needsUpdate: false }))}
-                      style={{
-                        background: 'rgba(255, 255, 255, 0.06)',
-                        color: 'var(--color-text-secondary)',
-                        border: '1px solid var(--border-color)',
-                        borderRadius: '7px',
-                        padding: '6px 12px',
-                        fontWeight: 600,
-                        fontSize: '11.5px',
-                        cursor: 'pointer'
-                      }}
-                    >
-                      Để sau
-                    </button>
-                    <button
-                      onClick={async () => {
-                        if (!window.api?.exportExtensionFolder) {
-                          setIsSettingsOpen(true);
-                          setSettingsTab('general');
-                          return;
-                        }
-                        const res = await window.api.exportExtensionFolder();
-                        if (res && res.success) {
-                          setExtensionExportMsg({ type: 'success', path: res.path });
-                        } else if (res && res.error && !res.error.includes('hủy')) {
-                          setExtensionExportMsg({ type: 'error', message: res.error });
-                        }
-                      }}
-                      style={{
-                        background: 'linear-gradient(135deg, var(--status-paused), #ff8f00)',
-                        color: '#000000',
-                        border: 'none',
-                        borderRadius: '7px',
-                        padding: '6px 14px',
-                        fontWeight: 800,
-                        fontSize: '11.5px',
-                        cursor: 'pointer',
-                        boxShadow: '0 2px 12px rgba(255, 179, 0, 0.35)'
-                      }}
-                    >
-                      ⬇ Tải Extension mới (v{extensionStatus.bundledVersion})
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
-          )}
+                    {extensionExportMsg?.type === 'error' && (
+                      <div style={{ fontSize: '11px', color: '#ff8a80', marginTop: '4px' }}>
+                        {extensionExportMsg.message}
+                      </div>
+                    )}
+                    {renderExtActionGuideBox()}
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '10px' }}>
+                      <button
+                        onClick={() => setExtensionNoticeDismissed(true)}
+                        style={{
+                          background: 'rgba(255, 255, 255, 0.06)',
+                          color: 'var(--color-text-secondary)',
+                          border: '1px solid var(--border-color)',
+                          borderRadius: '7px',
+                          padding: '6px 12px',
+                          fontWeight: 600,
+                          fontSize: '11.5px',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        Để sau
+                      </button>
+                      <button
+                        onClick={activeNotice.onPrimary}
+                        style={{
+                          background: `linear-gradient(135deg, ${activeNotice.color}, #ff8f00)`,
+                          color: '#000000',
+                          border: 'none',
+                          borderRadius: '7px',
+                          padding: '6px 14px',
+                          fontWeight: 800,
+                          fontSize: '11.5px',
+                          cursor: 'pointer',
+                          boxShadow: `0 2px 12px ${activeNotice.color}55`
+                        }}
+                      >
+                        {activeNotice.primaryLabel}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -1441,15 +1574,54 @@ function App() {
           </button>
         </div>
 
-        {/* Search filter */}
-        <div className="search-box">
-          <Search className="search-icon" />
-          <input
-            type="text"
-            placeholder="Search name, URL or path..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-          />
+        {/* Extension Health Status Pill & Search filter */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          {isDesktop && (() => {
+            const pillMap = {
+              ok: { dot: '#00e676', text: 'Extension OK', bg: 'rgba(0, 230, 118, 0.1)', border: 'rgba(0, 230, 118, 0.25)' },
+              disabled: { dot: '#fbbf24', text: 'Bật Extension', bg: 'rgba(251, 191, 36, 0.12)', border: 'rgba(251, 191, 36, 0.35)' },
+              duplicate: { dot: '#ff9800', text: 'Trùng Extension', bg: 'rgba(255, 152, 0, 0.14)', border: 'rgba(255, 152, 0, 0.4)' },
+              legacy_only: { dot: '#fbbf24', text: 'Nâng cấp Ext', bg: 'rgba(251, 191, 36, 0.12)', border: 'rgba(251, 191, 36, 0.35)' },
+              missing: { dot: '#ff5252', text: 'Cài Extension', bg: 'rgba(255, 82, 82, 0.12)', border: 'rgba(255, 82, 82, 0.35)' }
+            };
+            const pill = pillMap[extensionStatus.health] || pillMap.ok;
+            return (
+              <button
+                onClick={() => {
+                  setSettingsTab('browser');
+                  setIsSettingsOpen(true);
+                }}
+                title="Kiểm tra & cài đặt Browser Extension"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '5px 10px',
+                  borderRadius: '999px',
+                  background: pill.bg,
+                  border: `1px solid ${pill.border}`,
+                  color: '#fff',
+                  fontSize: '11.5px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: pill.dot, display: 'inline-block' }} />
+                <span>{pill.text}</span>
+              </button>
+            );
+          })()}
+
+          <div className="search-box">
+            <Search className="search-icon" />
+            <input
+              type="text"
+              placeholder="Search name, URL or path..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+          </div>
         </div>
       </section>
 
@@ -2103,89 +2275,188 @@ function App() {
                     </div>
                   </div>
 
-                  {/* Steps */}
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                    {[
-                      {
-                        step: '1',
-                        title: 'Tải thư mục Extension',
-                        desc: 'Bấm nút bên dưới để chọn nơi lưu thư mục extension IDM Lite trên máy tính của bạn.',
-                        action: isDesktop ? (
-                          <button
-                            className="btn btn-primary"
-                            style={{
-                              fontSize: '12px',
-                              padding: '7px 16px',
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: '6px',
-                              width: 'fit-content'
-                            }}
-                            onClick={async () => {
-                              if (window.api.exportExtensionFolder) {
-                                const res = await window.api.exportExtensionFolder();
-                                if (res.success) {
-                                  alert(`Đã tải và lưu thư mục extension thành công tại: ${res.path}`);
-                                } else if (res.error && res.error !== 'Đã hủy chọn thư mục.') {
-                                  alert(`Lỗi: ${res.error}`);
-                                }
-                              }
-                            }}
-                          >
-                            <Download size={14} />
-                            Tải Thư Mục Extension Về Máy
-                          </button>
-                        ) : null
-                      },
-                      {
-                        step: '2',
-                        title: 'Mở Chrome Extensions',
-                        desc: 'Trên Chrome, gõ vào thanh địa chỉ: chrome://extensions/ rồi nhấn Enter.',
-                        code: 'chrome://extensions/'
-                      },
-                      {
-                        step: '3',
-                        title: 'Bật Developer Mode',
-                        desc: 'Bật công tắc "Developer mode" ở góc trên bên phải trang Extensions.'
-                      },
-                      {
-                        step: '4',
-                        title: 'Load Unpacked',
-                        desc: 'Bấm "Load unpacked", chọn thư mục extension vừa mở ở Bước 1. Extension sẽ được cài ngay lập tức!'
-                      }
-                    ].map(({ step, title, desc, action, code }) => (
-                      <div key={step} style={{
-                        display: 'flex',
-                        gap: '12px',
-                        padding: '12px',
-                        background: 'rgba(255,255,255,0.02)',
-                        borderRadius: '6px',
-                        border: '1px solid var(--border-color)'
-                      }}>
-                        <div style={{
-                          width: '24px', height: '24px',
-                          background: 'var(--idm-green)', color: '#000',
-                          borderRadius: '50%', display: 'flex',
-                          alignItems: 'center', justifyContent: 'center',
-                          fontSize: '12px', fontWeight: '800', flexShrink: 0
-                        }}>{step}</div>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', flex: 1 }}>
-                          <div style={{ fontSize: '13px', fontWeight: '600', color: '#fff' }}>{title}</div>
-                          <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>{desc}</div>
-                          {code && (
-                            <code style={{
-                              background: 'var(--bg-app)', padding: '4px 8px',
-                              borderRadius: '4px', fontSize: '12px',
-                              color: 'var(--idm-green)', fontFamily: 'monospace',
-                              border: '1px solid var(--border-color)',
-                              width: 'fit-content'
-                            }}>{code}</code>
-                          )}
-                          {action}
+                  {/* Per-browser Extension Health Diagnostics */}
+                  {isDesktop && (
+                    <div style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '8px',
+                      padding: '12px 14px',
+                      background: 'rgba(255,255,255,0.02)',
+                      borderRadius: '8px',
+                      border: '1px solid var(--border-color)'
+                    }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                        <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#fff' }}>
+                          Trạng thái trên trình duyệt
                         </div>
+                        <button
+                          className="btn btn-secondary"
+                          style={{ fontSize: '11px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '5px' }}
+                          onClick={handleRecheckExtension}
+                        >
+                          <RefreshCw size={12} />
+                          Kiểm tra lại
+                        </button>
                       </div>
-                    ))}
+                      {extensionStatus.browsers?.length > 0 ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                          {extensionStatus.browsers.map((b) => {
+                            const statusMeta = {
+                              ok: { label: `Đang bật (Store v${b.storeVersion || extensionStatus.bundledVersion})`, color: '#00e676', bg: 'rgba(0,230,118,0.1)' },
+                              disabled: { label: 'Đã cài nhưng đang Tắt', color: '#fbbf24', bg: 'rgba(251,191,36,0.12)', actionLabel: 'Copy link bật', actionBg: '#fbbf24', actionColor: '#000', onAction: () => handleOpenExtPage(b.browser, b.storeProfile, 'hgpcjlbbcjkjanibokjllpdnajnlkedo', 'enable') },
+                              duplicate: { label: 'Trùng 2 bản', color: '#ff9800', bg: 'rgba(255,152,0,0.14)', actionLabel: 'Copy link xóa', actionBg: '#ff9800', actionColor: '#000', onAction: () => handleOpenExtPage(b.browser, b.legacyProfile, b.legacyId, 'remove') },
+                              legacy_only: { label: `Bản cũ (v${b.legacyVersion || '?'})`, color: '#fbbf24', bg: 'rgba(251,191,36,0.12)', actionLabel: 'Copy link xóa', actionBg: 'rgba(255,255,255,0.12)', actionColor: '#fff', onAction: () => handleOpenExtPage(b.browser, b.legacyProfile, b.legacyId, 'remove') },
+                              missing: { label: 'Chưa cài đặt', color: '#ff5252', bg: 'rgba(255,82,82,0.1)', actionLabel: 'Cài 1-click', actionBg: 'var(--idm-green)', actionColor: '#000', onAction: openChromeWebStore }
+                            }[b.status] || { label: b.status, color: '#fff', bg: 'rgba(255,255,255,0.06)' };
+
+                            return (
+                              <div key={b.browser} style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: '8px',
+                                padding: '6px 8px',
+                                borderRadius: '6px',
+                                background: 'rgba(0,0,0,0.2)',
+                                fontSize: '11.5px'
+                              }}>
+                                <span style={{ fontWeight: 600, color: '#fff' }}>{b.browser}</span>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                  <span style={{
+                                    color: statusMeta.color,
+                                    background: statusMeta.bg,
+                                    padding: '2px 8px',
+                                    borderRadius: '4px',
+                                    fontWeight: 600
+                                  }}>
+                                    {statusMeta.label}
+                                  </span>
+                                  {statusMeta.actionLabel && (
+                                    <button
+                                      onClick={statusMeta.onAction}
+                                      style={{
+                                        background: statusMeta.actionBg,
+                                        color: statusMeta.actionColor,
+                                        border: 'none',
+                                        borderRadius: '4px',
+                                        padding: '3px 8px',
+                                        fontSize: '11px',
+                                        fontWeight: 700,
+                                        cursor: 'pointer'
+                                      }}
+                                    >
+                                      {statusMeta.actionLabel}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div style={{ fontSize: '11.5px', color: 'var(--color-text-muted)' }}>
+                          Không tìm thấy thư mục dữ liệu Chrome / Edge / Cốc Cốc / Brave trên máy.
+                        </div>
+                      )}
+                      {extensionStatus.health === 'duplicate' && extensionStatus.legacyPath && (
+                        <div style={{ fontSize: '11px', color: '#ffcc80', wordBreak: 'break-all' }}>
+                          Đường dẫn bản cũ cần xóa: <code>{extensionStatus.legacyPath}</code>
+                        </div>
+                      )}
+                      {renderExtActionGuideBox()}
+                    </div>
+                  )}
+
+                  {/* Install from Chrome Web Store (Recommended) */}
+                  <div style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '10px',
+                    padding: '14px',
+                    background: 'rgba(255,255,255,0.02)',
+                    borderRadius: '8px',
+                    border: '1px solid var(--border-color)'
+                  }}>
+                    <div style={{ fontSize: '13px', fontWeight: '700', color: '#fff' }}>
+                      Cài đặt từ Chrome Web Store (Khuyên dùng)
+                    </div>
+                    <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)', lineHeight: 1.5 }}>
+                      Cài đặt nhanh chỉ với 1 lần bấm cho Chrome, Cốc Cốc, Edge, Brave — tự động cập nhật và không cần bật Developer Mode. Bộ cài Windows của IDM Lite cũng tự động đăng ký tiện ích để trình duyệt gợi ý bật ngay khi mở.
+                    </div>
+                    <button
+                      className="btn btn-primary"
+                      style={{
+                        fontSize: '12px',
+                        padding: '8px 16px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        width: 'fit-content'
+                      }}
+                      onClick={() => {
+                        if (window.api?.openReleaseUrl) {
+                          window.api.openReleaseUrl(CHROME_WEBSTORE_URL);
+                        } else {
+                          window.open(CHROME_WEBSTORE_URL, '_blank');
+                        }
+                      }}
+                    >
+                      <Globe size={14} />
+                      Mở Chrome Web Store
+                    </button>
                   </div>
+
+                  {/* Manual / Offline Fallback */}
+                  <details style={{
+                    padding: '12px 14px',
+                    background: 'rgba(255,255,255,0.015)',
+                    borderRadius: '8px',
+                    border: '1px solid var(--border-color)'
+                  }}>
+                    <summary style={{
+                      fontSize: '12.5px',
+                      fontWeight: '600',
+                      color: 'var(--color-text-secondary)',
+                      cursor: 'pointer',
+                      userSelect: 'none'
+                    }}>
+                      Cài đặt thủ công / Offline (Load Unpacked)
+                    </summary>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '12px' }}>
+                      <div style={{ fontSize: '12px', color: 'var(--color-text-muted)', lineHeight: 1.55 }}>
+                        1. Xuất thư mục <code style={{ color: '#fff' }}>idmlite-extension</code> về máy.<br />
+                        2. Mở <code style={{ color: 'var(--idm-green)' }}>chrome://extensions/</code>, bật <strong>Developer mode</strong>.<br />
+                        3. Bấm <strong>Load unpacked</strong> và chọn thư mục vừa xuất.
+                      </div>
+                      {isDesktop && (
+                        <button
+                          className="btn btn-secondary"
+                          style={{
+                            fontSize: '12px',
+                            padding: '7px 14px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            width: 'fit-content'
+                          }}
+                          onClick={async () => {
+                            if (window.api.exportExtensionFolder) {
+                              const res = await window.api.exportExtensionFolder();
+                              if (res.success) {
+                                alert(`Đã tải và lưu thư mục extension thành công tại: ${res.path}`);
+                              } else if (res.error && res.error !== 'Đã hủy chọn thư mục.') {
+                                alert(`Lỗi: ${res.error}`);
+                              }
+                            }
+                          }}
+                        >
+                          <Download size={14} />
+                          Tải Thư Mục Extension Về Máy
+                        </button>
+                      )}
+                    </div>
+                  </details>
                 </div>
               )}
             </div>

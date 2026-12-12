@@ -7,6 +7,7 @@ const os = require('os');
 const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 const dns = require('dns');
+const { MultiConnEngine } = require('./multiConnEngine.cjs');
 
 // ── Single instance lock ─────────────────────────────────────────────────────
 // Prevent multiple instances from running and competing on port 9091
@@ -495,6 +496,14 @@ let lastPromptAt = 0;
 let isInterceptionEnabled = true;
 let interceptedExtensions = ['zip', 'rar', '7z', 'exe', 'msi', 'dmg', 'pkg', 'deb', 'sh', 'apk', 'iso', 'bin', 'tar', 'gz', 'bz2', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'mp4', 'mkv', 'avi', 'mov', 'wmv', 'mp3', 'wav', 'flac', 'm4a'];
 let startWithWindows = false; // Persisted to config.json; used to reliably track startup state
+let maxConnections = 16; // User-configurable max parallel connections (4 / 8 / 16 / 32)
+
+function normalizeMaxConnections(val) {
+  const n = Number(val);
+  if ([4, 8, 16, 32].includes(n)) return n;
+  if (n > 0 && n <= 32) return Math.max(1, Math.round(n));
+  return 16;
+}
 
 const CHROME_WEBSTORE_EXT_ID = 'hgpcjlbbcjkjanibokjllpdnajnlkedo';
 let extensionVersion = '1.1.1'; // Fallback
@@ -719,6 +728,7 @@ function loadConfig() {
       if (data.extensions) interceptedExtensions = data.extensions;
       if (data.isInterceptionEnabled !== undefined) isInterceptionEnabled = data.isInterceptionEnabled;
       if (data.startWithWindows !== undefined) startWithWindows = data.startWithWindows;
+      if (data.maxConnections !== undefined) maxConnections = normalizeMaxConnections(data.maxConnections);
       if (typeof data.lastExportedExtensionDir === 'string') {
         lastExportedExtensionDir = data.lastExportedExtensionDir;
       }
@@ -753,6 +763,7 @@ function saveConfig() {
       extensions: interceptedExtensions,
       isInterceptionEnabled: isInterceptionEnabled,
       startWithWindows: startWithWindows,
+      maxConnections: maxConnections,
       lastExportedExtensionDir: lastExportedExtensionDir
     }, null, 2));
     console.log('IDM Lite config saved.');
@@ -1451,7 +1462,7 @@ function handleHtmlDownloadResponse(res, targetUrl, task) {
           : `${resolvedAction}?${params.toString()}`;
 
         console.log(`[Google Drive] Auto-bypassing virus scan warning: ${confirmedUrl}`);
-        task.startSingleConnectionDownload(confirmedUrl);
+        task.startEngineDownload(confirmedUrl);
         return;
       }
     }
@@ -2159,6 +2170,8 @@ class DownloadTask {
     this.speed = 0;
 
     this.request = null;
+    this.engine = null;
+    this.pausePromise = null;
     this.childProcess = null;
     this.hlsAborted = false;
     this.hlsUseNetFetch = false;
@@ -2231,667 +2244,127 @@ class DownloadTask {
       return;
     }
 
-    // Check if the URL contains tokens/auth keys or belongs to portals that use one-time links
-    const isSensitiveUrl = this.url.includes('token=') ||
-      this.url.includes('auth=') ||
-      this.url.includes('signature=') ||
-      this.url.includes('sig=') ||
-      this.url.includes('Signature=') ||
-      this.url.includes('tempauth=') ||
-      this.url.includes('Key-Pair-Id=') ||
-      this.url.includes('download_token=') ||
-      this.url.includes('access_token=') ||
-      this.url.includes('g-portal') ||
-      this.url.includes('gmail') ||
-      this.url.includes('drive.google') ||
-      this.url.includes('drive.usercontent.google') ||
-      this.url.includes('onedrive.live.com') ||
-      this.url.includes('my.microsoftpersonalcontent.com') ||
-      this.url.includes('sharepoint.com') ||
-      this.url.includes('mediafire.com') ||
-      this.url.includes('fshare.vn') ||
-      this.url.includes('pixeldrain.com');
+    this.startEngineDownload(this.url);
+  }
 
-    if (isSensitiveUrl) {
-      console.log(`Sensitive URL detected (one-time token or auth gateway). Bypassing range probe to download directly using single-connection stream.`);
-      this.startSingleConnectionDownload(this.url);
-    } else {
-      this.getHeadersAndStart(this.url);
-    }
+  startSingleConnectionDownload(targetUrl) {
+    // Backward-compatibility alias — engine handles Stream-0 single/multi automatically
+    this.startEngineDownload(targetUrl);
   }
 
   startDirectSingleConnectionDownload(targetUrl) {
-    // Backward-compatibility alias
-    this.startSingleConnectionDownload(targetUrl);
+    this.startEngineDownload(targetUrl);
   }
 
-  getHeadersAndStart(targetUrl) {
-    try {
-      const parsedUrl = new URL(targetUrl);
-      const isHttps = parsedUrl.protocol === 'https:';
-      const client = isHttps ? https : http;
-      const agent = isHttps ? httpsAgent : httpAgent;
+  startEngineDownload(targetUrl) {
+    if (this.engine) {
+      this.engine.cancel().catch(() => {});
+      this.engine = null;
+    }
 
-      const options = {
-        method: 'GET',
-        agent: agent,
-        headers: buildStandardHeaders({
-          range: 'bytes=0-0',
-          cookies: this.cookies,
-          referrer: this.referrer,
-          userAgent: this.userAgent
-        })
-      };
+    const nonHtmlExtensions = ['zip', 'rar', '7z', 'tar', 'gz', 'exe', 'msi', 'dmg', 'pkg', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'mp4', 'mkv', 'mp3', 'bin', 'dll', 'iso'];
 
-      const req = client.get(targetUrl, options, (res) => {
-        if ([301, 302, 303, 307, 308].includes(res.statusCode)) {
-          let redirectUrl = res.headers.location;
-          if (redirectUrl) {
-            try {
-              redirectUrl = new URL(redirectUrl, targetUrl).href;
-            } catch (e) {
-              console.error('Failed to resolve redirect URL:', e);
-            }
-            console.log(`Redirecting header request to: ${redirectUrl}`);
-            const nameFromRedirect = getFilenameFromUrl(redirectUrl);
-            if (nameFromRedirect) {
-              const safeRedirectName = sanitizeFilename(nameFromRedirect);
-              this.filePath = resolveUniqueFilePath(this.saveFolder, safeRedirectName);
-              this.fileName = path.basename(this.filePath);
-              this.category = detectCategory(this.fileName);
-            }
-            this.getHeadersAndStart(redirectUrl);
-            return;
+    const engine = new MultiConnEngine({
+      url: targetUrl,
+      filePath: this.filePath,
+      maxConnections,
+      httpAgent,
+      httpsAgent,
+      buildHeaders: (range) => buildStandardHeaders({
+        range,
+        cookies: this.cookies,
+        referrer: this.referrer,
+        userAgent: this.userAgent,
+        customHeaders: this.customHeaders
+      }),
+      onRedirectName: (redirectUrl) => {
+        if (this.downloaded === 0) {
+          const nameFromRedirect = getFilenameFromUrl(redirectUrl);
+          if (nameFromRedirect) {
+            const safeRedirectName = sanitizeFilename(nameFromRedirect);
+            this.filePath = resolveUniqueFilePath(this.saveFolder, safeRedirectName);
+            this.fileName = path.basename(this.filePath);
+            this.category = detectCategory(this.fileName);
+            engine.setFilePath(this.filePath);
           }
         }
-
-        // Check HTTP status code FIRST before inspecting HTML content
-        if (res.statusCode >= 400 && res.statusCode !== 416) {
-          req.destroy();
-          this.handleError(new Error(`Server trả về mã lỗi HTTP: ${res.statusCode} (${res.statusMessage || 'Lỗi kết nối'})`));
-          return;
-        }
-
-        this.url = targetUrl; // Save resolved URL
-
-        const contentDisposition = res.headers['content-disposition'];
-        if (contentDisposition) {
+      },
+      onHeaders: ({ url, headers, req, res }) => {
+        this.url = url;
+        const contentDisposition = headers['content-disposition'];
+        if (contentDisposition && this.downloaded === 0) {
           const parsedName = parseContentDisposition(contentDisposition);
           if (parsedName) {
             const safeParsedName = sanitizeFilename(parsedName);
             this.filePath = resolveUniqueFilePath(this.saveFolder, safeParsedName);
             this.fileName = path.basename(this.filePath);
             this.category = detectCategory(this.fileName);
+            engine.setFilePath(this.filePath);
           }
         }
 
-        const contentType = (res.headers['content-type'] || '').toLowerCase();
-        if (contentType.includes('mpegurl') || /\.m3u8(\?|$|#)/i.test(targetUrl)) {
+        const contentType = (headers['content-type'] || '').toLowerCase();
+        if (contentType.includes('mpegurl') || /\.m3u8(\?|$|#)/i.test(url)) {
           req.destroy();
-          this.startHlsDownload(targetUrl);
-          return;
+          this.engine = null;
+          this.startHlsDownload(url);
+          return 'handled';
         }
-        if (contentType.includes('dash+xml') || /\.mpd(\?|$|#)/i.test(targetUrl)) {
+        if (contentType.includes('dash+xml') || /\.mpd(\?|$|#)/i.test(url)) {
           req.destroy();
-          this.startYtDlpDownload(this.pageUrl || targetUrl);
-          return;
+          this.engine = null;
+          this.startYtDlpDownload(this.pageUrl || url);
+          return 'handled';
         }
 
         const isHtmlResponse = contentType.includes('text/html') || contentType.includes('application/xhtml+xml');
         const ext = this.fileName.split('.').pop().toLowerCase();
-        const nonHtmlExtensions = ['zip', 'rar', '7z', 'tar', 'gz', 'exe', 'msi', 'dmg', 'pkg', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'mp4', 'mkv', 'mp3', 'bin', 'dll', 'iso'];
-        const isGoogleDrive = targetUrl.includes('drive.google') || targetUrl.includes('drive.usercontent.google');
+        const isGoogleDrive = url.includes('drive.google') || url.includes('drive.usercontent.google');
 
-        if (isHtmlResponse && !isGoogleDrive && !this.triedWebpageFallback && (this.isVideo || this.pageUrl || isVideoPlatformUrl(targetUrl))) {
+        if (isHtmlResponse && !isGoogleDrive && !this.triedWebpageFallback && (this.isVideo || this.pageUrl || isVideoPlatformUrl(url))) {
           req.destroy();
-          this.startYtDlpDownload(this.pageUrl || targetUrl);
-          return;
+          this.engine = null;
+          this.startYtDlpDownload(this.pageUrl || url);
+          return 'handled';
         }
 
         if (isHtmlResponse && (nonHtmlExtensions.includes(ext) || isGoogleDrive)) {
-          handleHtmlDownloadResponse(res, targetUrl, this);
-          return;
+          this.engine = null;
+          handleHtmlDownloadResponse(res, url, this);
+          return 'handled';
         }
 
-        const contentRange = res.headers['content-range'];
-        this.acceptsRanges = res.statusCode === 206 || contentRange !== undefined;
-
-        let totalSize = 0;
-        if (contentRange) {
-          const match = contentRange.match(/\/(\d+)$/);
-          if (match) totalSize = parseInt(match[1], 10);
-        }
-        if (!totalSize) {
-          const contentLength = res.headers['content-length'];
-          if (res.statusCode === 200) {
-            totalSize = contentLength ? parseInt(contentLength, 10) : 0;
-          }
-        }
-
-        this.total = totalSize;
-        req.destroy(); // Disconnect range verification request
-
-        if (this.acceptsRanges && totalSize > 1024 * 1024) {
-          console.log(`Server supports Range requests. Initiating multi-connection download for file of size ${totalSize} bytes.`);
-          this.startMultiConnectionDownload(targetUrl, totalSize);
-        } else {
-          console.log(`Server does not support Range requests or file is small. Falling back to single-connection stream.`);
-          this.startSingleConnectionDownload(targetUrl);
-        }
-      });
-
-      req.on('socket', (socket) => {
-        socket.setNoDelay(true);
-        socket.setKeepAlive(true, 10000);
-      });
-
-      req.on('error', (err) => {
-        this.handleError(err);
-      });
-    } catch (err) {
-      this.handleError(err);
-    }
-  }
-
-  startSingleConnectionDownload(targetUrl) {
-    try {
-      const parsedUrl = new URL(targetUrl);
-      const isHttps = parsedUrl.protocol === 'https:';
-      const client = isHttps ? https : http;
-      const agent = isHttps ? httpsAgent : httpAgent;
-
-      // If the file already exists (i.e. a paused resume), pick up from the already-downloaded bytes
-      let localDownloaded = 0;
-      if (fs.existsSync(this.filePath)) {
-        localDownloaded = fs.statSync(this.filePath).size;
-      }
-      this.downloaded = localDownloaded;
-
-      const headers = buildStandardHeaders({
-        range: localDownloaded > 0 ? `bytes=${localDownloaded}-` : undefined,
-        cookies: this.cookies,
-        referrer: this.referrer,
-        userAgent: this.userAgent
-      });
-
-      const options = {
-        agent: agent,
-        headers: headers
-      };
-
-      this.request = client.get(targetUrl, options, (res) => {
-        // Handle redirect
-        if ([301, 302, 303, 307, 308].includes(res.statusCode)) {
-          let redirectUrl = res.headers.location;
-          if (redirectUrl) {
-            try {
-              redirectUrl = new URL(redirectUrl, targetUrl).href;
-            } catch (e) {
-              console.error('Failed to resolve redirect URL:', e);
-            }
-            console.log(`Redirecting single connection download to: ${redirectUrl}`);
-            const nameFromRedirect = getFilenameFromUrl(redirectUrl);
-            if (nameFromRedirect && localDownloaded === 0) {
-              const safeRedirectName = sanitizeFilename(nameFromRedirect);
-              this.filePath = resolveUniqueFilePath(this.saveFolder, safeRedirectName);
-              this.fileName = path.basename(this.filePath);
-              this.category = detectCategory(this.fileName);
-            }
-            this.startSingleConnectionDownload(redirectUrl);
-            return;
-          }
-        }
-
-        if (res.statusCode >= 400 && res.statusCode !== 416) {
-          this.handleError(new Error(`Server trả về mã lỗi HTTP: ${res.statusCode} (${res.statusMessage || 'Lỗi tải'})`));
-          return;
-        }
-
-        const contentType = (res.headers['content-type'] || '').toLowerCase();
-        if (contentType.includes('mpegurl') || /\.m3u8(\?|$|#)/i.test(targetUrl)) {
-          res.destroy();
-          this.startHlsDownload(targetUrl);
-          return;
-        }
-        if (contentType.includes('dash+xml') || /\.mpd(\?|$|#)/i.test(targetUrl)) {
-          res.destroy();
-          this.startYtDlpDownload(this.pageUrl || targetUrl);
-          return;
-        }
-
-        const isHtmlResponse = contentType.includes('text/html') || contentType.includes('application/xhtml+xml');
-        const ext = this.fileName.split('.').pop().toLowerCase();
-        const nonHtmlExtensions = ['zip', 'rar', '7z', 'tar', 'gz', 'exe', 'msi', 'dmg', 'pkg', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'mp4', 'mkv', 'mp3', 'bin', 'dll', 'iso'];
-        const isGoogleDrive = targetUrl.includes('drive.google') || targetUrl.includes('drive.usercontent.google');
-
-        if (isHtmlResponse && !isGoogleDrive && !this.triedWebpageFallback && (this.isVideo || this.pageUrl || isVideoPlatformUrl(targetUrl))) {
-          res.destroy();
-          this.startYtDlpDownload(this.pageUrl || targetUrl);
-          return;
-        }
-
-        if (isHtmlResponse && (nonHtmlExtensions.includes(ext) || isGoogleDrive)) {
-          handleHtmlDownloadResponse(res, targetUrl, this);
-          return;
-        }
-
-        this.url = targetUrl; // Save resolved URL
-
-        // Update file name from Content-Disposition if present and not yet downloaded
-        if (localDownloaded === 0) {
-          const contentDisposition = res.headers['content-disposition'];
-          if (contentDisposition) {
-            const parsedName = parseContentDisposition(contentDisposition);
-            if (parsedName) {
-              const safeParsedName = sanitizeFilename(parsedName);
-              this.filePath = resolveUniqueFilePath(this.saveFolder, safeParsedName);
-              this.fileName = path.basename(this.filePath);
-              this.category = detectCategory(this.fileName);
-            }
-          }
-        }
-
-        // Parse total file size correctly
-        const contentRange = res.headers['content-range'];
-        let totalSize = 0;
-        if (contentRange) {
-          const match = contentRange.match(/\/(\d+)$/);
-          if (match) totalSize = parseInt(match[1], 10);
-        }
-        if (!totalSize) {
-          const contentLength = res.headers['content-length'];
-          if (contentLength) {
-            totalSize = (res.statusCode === 206 && localDownloaded > 0)
-              ? localDownloaded + parseInt(contentLength, 10)
-              : parseInt(contentLength, 10);
-          }
-        }
-        if (totalSize > 0) {
-          this.total = totalSize;
-        }
-
-        // If server sent 200 OK instead of 206 Partial Content when we requested a Range resume,
-        // it means the server restarted the stream from byte 0. Reset downloaded count.
-        const isAppended = localDownloaded > 0 && res.statusCode === 206;
-        if (localDownloaded > 0 && res.statusCode === 200) {
-          this.downloaded = 0;
-          localDownloaded = 0;
-        }
-
-        this.fileStream = fs.createWriteStream(this.filePath, {
-          flags: isAppended ? 'a' : 'w',
-          highWaterMark: 1024 * 1024 // 1MB buffer size for fast writing
-        });
-
-        this.fileStream.on('error', (err) => {
-          this.handleError(err);
-        });
-
-        res.on('data', (chunk) => {
-          this.downloaded += chunk.length;
-          const canContinue = this.fileStream.write(chunk);
-          if (!canContinue) {
-            res.pause();
-            this.fileStream.once('drain', () => res.resume());
-          }
-          this.sendProgress();
-        });
-
-        res.on('end', () => {
-          if (this.fileStream) {
-            this.fileStream.end(() => {
-              // Verify if file ended prematurely
-              if (this.total > 0 && this.downloaded < this.total && this.status === 'downloading') {
-                console.warn(`Single-stream connection closed prematurely (${this.downloaded}/${this.total} bytes). Reconnecting to resume...`);
-                this.fileStream = null;
-                setTimeout(() => {
-                  if (this.status === 'downloading') {
-                    this.startSingleConnectionDownload(targetUrl);
-                  }
-                }, 1000);
-                return;
-              }
-              this.complete();
-            });
-          } else {
-            this.complete();
-          }
-        });
-
-        res.on('error', (err) => {
-          if (this.fileStream) {
-            try { this.fileStream.end(); } catch (e) { }
-            this.fileStream = null;
-          }
-          if (['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN'].includes(err.code) && this.status === 'downloading') {
-            console.warn(`Single-stream connection error (${err.code}). Reconnecting in 1.5s...`);
-            setTimeout(() => {
-              if (this.status === 'downloading') {
-                this.startSingleConnectionDownload(targetUrl);
-              }
-            }, 1500);
-            return;
-          }
-          this.handleError(err);
-        });
-      });
-
-      this.request.on('socket', (socket) => {
-        socket.setNoDelay(true);
-        socket.setKeepAlive(true, 10000);
-      });
-
-      this.request.on('error', (err) => {
-        if (['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN'].includes(err.code) && this.status === 'downloading') {
-          console.warn(`Single-stream socket error (${err.code}). Reconnecting in 1.5s...`);
-          setTimeout(() => {
-            if (this.status === 'downloading') {
-              this.startSingleConnectionDownload(targetUrl);
-            }
-          }, 1500);
-          return;
-        }
-        this.handleError(err);
-      });
-
-    } catch (err) {
-      this.handleError(err);
-    }
-  }
-
-  startMultiConnectionDownload(targetUrl, totalSize) {
-    try {
-      // High-speed multi-connection thread count: 4 threads for <8MB, 8 for 8-32MB, 16 for >=32MB.
-      let numConnections = 16;
-      if (totalSize <= 8 * 1024 * 1024) {
-        numConnections = 4;
-      } else if (totalSize <= 32 * 1024 * 1024) {
-        numConnections = 8;
-      }
-
-      const chunkSize = Math.ceil(totalSize / numConnections);
-      this.segments = [];
-      this.segmentRequests = [];
-      this.segmentStreams = [];
-      this.downloaded = 0;
-
-      let activeSegmentsCount = numConnections;
-
-      const tempDir = path.join(os.tmpdir(), 'IDMLite', this.id);
-      if (!fs.existsSync(tempDir)) {
-        fs.mkdirSync(tempDir, { recursive: true });
-      }
-
-      for (let i = 0; i < numConnections; i++) {
-        const startPos = i * chunkSize;
-        const endPos = Math.min((i + 1) * chunkSize - 1, totalSize - 1);
-        const tempPath = path.join(tempDir, `part_${i}`);
-
-        let segDownloaded = 0;
-        if (fs.existsSync(tempPath)) {
-          segDownloaded = fs.statSync(tempPath).size;
-        }
-        this.downloaded += segDownloaded;
-
-        this.segments.push({
-          index: i,
-          startPos,
-          endPos,
-          downloaded: segDownloaded,
-          tempPath,
-          completed: segDownloaded >= (endPos - startPos + 1),
-          retryCount: 0
-        });
-      }
-
-      this.sendProgress();
-
-      const checkCompletion = () => {
+        return 'continue';
+      },
+      onProgress: ({ downloaded, total, segments }) => {
         if (this.status !== 'downloading') return;
-
-        const allDone = this.segments.every(s => s.completed);
-        if (allDone) {
-          this.mergeSegments().catch(err => this.handleError(err));
+        this.downloaded = downloaded;
+        if (total > 0) this.total = total;
+        this.segments = segments;
+        this.sendProgress();
+      },
+      onComplete: () => {
+        this.engine = null;
+        if (this.status === 'downloading') {
+          this.complete();
         }
-      };
-
-      this.segments.forEach((seg) => {
-        if (seg.completed) {
-          activeSegmentsCount--;
-          if (activeSegmentsCount === 0) {
-            checkCompletion();
-          }
-          return;
+      },
+      onError: (err) => {
+        this.engine = null;
+        if (this.status === 'downloading') {
+          this.handleError(err);
         }
-
-        this.downloadSegment(targetUrl, seg, () => {
-          checkCompletion();
-        });
-      });
-    } catch (err) {
-      this.handleError(err);
-    }
-  }
-
-  downloadSegment(targetUrl, seg, callback) {
-    try {
-      if (this.status !== 'downloading') return;
-
-      const parsedUrl = new URL(targetUrl);
-      const isHttps = parsedUrl.protocol === 'https:';
-      const client = isHttps ? https : http;
-      const agent = isHttps ? httpsAgent : httpAgent;
-
-      // Read actual written bytes from disk
-      if (fs.existsSync(seg.tempPath)) {
-        seg.downloaded = fs.statSync(seg.tempPath).size;
-      }
-
-      const start = seg.startPos + seg.downloaded;
-      const end = seg.endPos;
-
-      if (start > end) {
-        seg.completed = true;
-        callback();
-        return;
-      }
-
-      const MAX_SEGMENT_RETRIES = 5;
-
-      const triggerRetry = (err) => {
-        if (this.status !== 'downloading') return;
-
-        seg.retryCount = (seg.retryCount || 0) + 1;
-        if (seg.retryCount <= MAX_SEGMENT_RETRIES) {
-          const delay = Math.min(800 * Math.pow(1.5, seg.retryCount - 1), 5000);
-          console.warn(`[Segment ${seg.index}] Reconnecting (${seg.retryCount}/${MAX_SEGMENT_RETRIES}) in ${Math.round(delay)}ms due to: ${err ? (err.message || err) : 'network drop'}`);
-          setTimeout(() => {
-            if (this.status === 'downloading') {
-              this.downloadSegment(targetUrl, seg, callback);
-            }
-          }, delay);
-        } else {
-          console.error(`[Segment ${seg.index}] Failed permanently after ${MAX_SEGMENT_RETRIES} retries.`);
-          this.handleError(new Error(`Segment ${seg.index} mất kết nối liên tục: ${err ? (err.message || err) : 'Lỗi đường truyền'}`));
-        }
-      };
-
-      const options = {
-        agent: agent,
-        headers: buildStandardHeaders({
-          range: `bytes=${start}-${end}`,
-          cookies: this.cookies,
-          referrer: this.referrer,
-          userAgent: this.userAgent
-        })
-      };
-
-      const req = client.get(targetUrl, options, (res) => {
-        // Handle redirect in segment
-        if ([301, 302, 303, 307, 308].includes(res.statusCode)) {
-          let redirectUrl = res.headers.location;
-          if (redirectUrl) {
-            try {
-              redirectUrl = new URL(redirectUrl, targetUrl).href;
-            } catch (e) { }
-            this.downloadSegment(redirectUrl, seg, callback);
-            return;
-          }
-        }
-
-        // CRITICAL: If server sends 200 OK for a sub-range (seg.startPos > 0), the server ignores Range
-        // headers and sends the full file! Fallback immediately to single connection to avoid file corruption.
-        if (res.statusCode === 200 && seg.startPos > 0) {
-          console.warn(`[Segment ${seg.index}] Server returned 200 OK instead of 206 Partial Content. Range requests are not supported. Falling back to single-connection stream.`);
-          this.cleanup();
-          this.startSingleConnectionDownload(targetUrl);
-          return;
-        }
-
-        if (res.statusCode !== 206 && res.statusCode !== 200) {
-          triggerRetry(new Error(`Server returned status code: ${res.statusCode}`));
-          return;
-        }
-
-        const stream = fs.createWriteStream(seg.tempPath, {
-          flags: seg.downloaded > 0 ? 'a' : 'w',
-          highWaterMark: 1024 * 1024 // 1MB buffer
-        });
-
-        stream.on('error', (err) => {
-          this.segmentStreams = this.segmentStreams.filter(s => s !== stream);
-          triggerRetry(err);
-        });
-
-        this.segmentStreams.push(stream);
-
-        res.on('data', (chunk) => {
-          if (this.status !== 'downloading') {
-            req.destroy();
-            stream.end();
-            this.segmentStreams = this.segmentStreams.filter(s => s !== stream);
-            return;
-          }
-          seg.downloaded += chunk.length;
-          this.downloaded += chunk.length;
-          const canContinue = stream.write(chunk);
-          if (!canContinue) {
-            res.pause();
-            stream.once('drain', () => res.resume());
-          }
-          this.sendProgress();
-        });
-
-        res.on('end', () => {
-          this.segmentStreams = this.segmentStreams.filter(s => s !== stream);
-          stream.end(() => {
-            // Verify actual bytes on disk
-            let actualBytes = 0;
-            if (fs.existsSync(seg.tempPath)) {
-              actualBytes = fs.statSync(seg.tempPath).size;
-            }
-            const expectedBytes = seg.endPos - seg.startPos + 1;
-            if (actualBytes >= expectedBytes) {
-              seg.downloaded = expectedBytes;
-              seg.completed = true;
-              callback();
-            } else {
-              // Premature stream close (server closed early before sending all bytes)
-              console.warn(`[Segment ${seg.index}] Stream ended early: ${actualBytes}/${expectedBytes} bytes. Triggering retry.`);
-              triggerRetry(new Error(`Stream ended early (${actualBytes}/${expectedBytes} bytes)`));
-            }
-          });
-        });
-
-        res.on('error', (err) => {
-          this.segmentStreams = this.segmentStreams.filter(s => s !== stream);
-          try { stream.end(); } catch (e) { }
-          triggerRetry(err);
-        });
-      });
-
-      req.on('socket', (socket) => {
-        socket.setNoDelay(true);
-        socket.setKeepAlive(true, 10000);
-      });
-
-      req.on('error', (err) => {
-        triggerRetry(err);
-      });
-
-      this.segmentRequests.push(req);
-    } catch (err) {
-      this.handleError(err);
-    }
-  }
-
-  async mergeSegments() {
-    this.status = 'merging';
-    this.sendProgress(true);
-
-    let attempts = 0;
-    const maxAttempts = 5;
-    let writeSuccess = false;
-
-    while (attempts < maxAttempts && !writeSuccess) {
-      attempts++;
-      try {
-        const writeStream = fs.createWriteStream(this.filePath);
-        await new Promise((resolve, reject) => {
-          writeStream.on('error', reject);
-          (async () => {
-            for (const seg of this.segments) {
-              if (!fs.existsSync(seg.tempPath)) continue;
-              await new Promise((resChunk, rejChunk) => {
-                const readStream = fs.createReadStream(seg.tempPath, { highWaterMark: 4 * 1024 * 1024 });
-                readStream.on('data', (chunk) => {
-                  const canContinue = writeStream.write(chunk);
-                  if (!canContinue) {
-                    readStream.pause();
-                    writeStream.once('drain', () => readStream.resume());
-                  }
-                });
-                readStream.on('end', resChunk);
-                readStream.on('error', rejChunk);
-              });
-            }
-            writeStream.end(() => resolve());
-          })().catch(reject);
-        });
-        writeSuccess = true;
-      } catch (err) {
-        if ((err.code === 'EBUSY' || err.code === 'EPERM') && attempts < maxAttempts) {
-          console.warn(`[Merge] Target file locked by antivirus/system (${err.code}). Retrying in 350ms (attempt ${attempts}/${maxAttempts})...`);
-          await new Promise(r => setTimeout(r, 350));
-          continue;
-        }
-        this.handleError(err);
-        return;
-      }
-    }
-
-    // Clean up segment files
-    this.segments.forEach(s => {
-      try {
-        if (fs.existsSync(s.tempPath)) {
-          fs.unlinkSync(s.tempPath);
-        }
-      } catch (e) {
-        console.error('Failed to delete segment file:', e);
       }
     });
 
-    // Clean up temp directory
-    try {
-      const tempDir = path.join(os.tmpdir(), 'IDMLite', this.id);
-      if (fs.existsSync(tempDir)) {
-        fs.rmdirSync(tempDir);
+    this.engine = engine;
+    const prevPause = this.pausePromise;
+    this.pausePromise = null;
+    Promise.resolve(prevPause).then(() => {
+      if (this.status === 'downloading' && this.engine === engine) {
+        engine.start();
       }
-    } catch (e) {
-      console.error('Failed to delete temp folder:', e);
-    }
-
-    this.complete();
+    });
   }
 
   buildHlsNetHeaders(profile = 'origin-ref-clean', extraHeaders = {}, targetUrl = '') {
@@ -4090,6 +3563,11 @@ class DownloadTask {
   pause() {
     this.status = 'paused';
     this.statusNote = '';
+    const runningEngine = this.engine;
+    this.engine = null;
+    if (runningEngine) {
+      this.pausePromise = runningEngine.pause().catch(() => {});
+    }
     this.cleanup();
     this.sendProgress();
   }
@@ -4097,6 +3575,20 @@ class DownloadTask {
   cancel() {
     this.status = 'failed';
     this.statusNote = '';
+    const runningEngine = this.engine;
+    this.engine = null;
+    const prevPause = this.pausePromise;
+    this.pausePromise = null;
+    Promise.resolve(prevPause).then(() => {
+      if (runningEngine) {
+        return runningEngine.cancel().catch(() => {});
+      }
+      for (const p of [`${this.filePath}.idmlite`, `${this.filePath}.idmlite.meta.json`]) {
+        try {
+          if (fs.existsSync(p)) fs.unlinkSync(p);
+        } catch {}
+      }
+    }).catch(() => {});
     this.cleanup();
     this.sendProgress();
     if (activeDownloads[this.id] === this) {
@@ -4195,6 +3687,9 @@ class DownloadTask {
 
     this.speedInterval = setInterval(() => {
       if (this.status === 'downloading') {
+        if (this.engine) {
+          this.engine.checkStalls();
+        }
         const currentBytes = this.downloaded;
         if (!this.childProcess) {
           const instantSpeed = Math.max(0, currentBytes - this.lastBytes);
@@ -4348,7 +3843,8 @@ ipcMain.handle('get-app-config', () => {
   return {
     isInterceptionEnabled,
     extensions: interceptedExtensions,
-    startWithWindows // Return from in-memory variable — reliable across all Windows versions
+    startWithWindows, // Return from in-memory variable — reliable across all Windows versions
+    maxConnections
   };
 });
 
@@ -4386,6 +3882,9 @@ ipcMain.handle('save-app-config', (event, newConfig) => {
   }
   if (newConfig.extensions !== undefined) {
     interceptedExtensions = newConfig.extensions;
+  }
+  if (newConfig.maxConnections !== undefined) {
+    maxConnections = normalizeMaxConnections(newConfig.maxConnections);
   }
   if (newConfig.startWithWindows !== undefined) {
     startWithWindows = newConfig.startWithWindows; // Update in-memory variable first

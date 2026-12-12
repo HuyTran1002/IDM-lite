@@ -286,6 +286,7 @@ function App() {
   // App Config Settings State
   const [isInterceptionEnabled, setIsInterceptionEnabled] = useState(true);
   const [startWithWindows, setStartWithWindows] = useState(false);
+  const [maxConnections, setMaxConnections] = useState(16);
   const [extensionsString, setExtensionsString] = useState('');
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
 
@@ -295,7 +296,7 @@ function App() {
   const [updateProgress, setUpdateProgress] = useState({ percent: 0, transferred: 0, total: 0, speed: 0 });
   const [updateError, setUpdateError] = useState('');
   const [updateFeedback, setUpdateFeedback] = useState(null);
-  const [appVersion, setAppVersion] = useState('1.1.2');
+  const [appVersion, setAppVersion] = useState('1.2.0');
   const [extensionStatus, setExtensionStatus] = useState({
     bundledVersion: '1.1.1',
     installedVersion: 'Chưa nhận diện',
@@ -419,6 +420,7 @@ function App() {
       window.api.getAppConfig().then((config) => {
         setIsInterceptionEnabled(config.isInterceptionEnabled);
         setStartWithWindows(config.startWithWindows);
+        if (config.maxConnections) setMaxConnections(Number(config.maxConnections));
         setExtensionsString(config.extensions.join(', '));
       });
     }
@@ -778,6 +780,7 @@ function App() {
       window.api.saveAppConfig({
         isInterceptionEnabled,
         startWithWindows,
+        maxConnections,
         extensions
       });
     }
@@ -2101,6 +2104,25 @@ function App() {
                           />
                           Enable automatic link capture from browser downloads
                         </label>
+                      </div>
+
+                      <div className="form-group">
+                        <label htmlFor="max-connections-select">Số luồng tải tối đa (Max Connections)</label>
+                        <select
+                          id="max-connections-select"
+                          className="form-input"
+                          value={maxConnections}
+                          onChange={(e) => setMaxConnections(Number(e.target.value))}
+                          style={{ background: 'var(--bg-app)', color: '#fff' }}
+                        >
+                          <option value={4}>4 luồng (Tiết kiệm băng thông / Server giới hạn)</option>
+                          <option value={8}>8 luồng (Cân bằng)</option>
+                          <option value={16}>16 luồng (Khuyên dùng - Chuẩn IDM)</option>
+                          <option value={32}>32 luồng (Tối đa - Mạng cáp quang mạnh)</option>
+                        </select>
+                        <span style={{ fontSize: '11px', color: 'var(--color-text-muted)', marginTop: '4px' }}>
+                          Tự động chia nhỏ động (Work-Stealing) và ghi trực tiếp vào tệp đích không cần chờ ghép file.
+                        </span>
                       </div>
 
                       <div className="form-group">

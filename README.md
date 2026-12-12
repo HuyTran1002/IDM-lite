@@ -10,7 +10,7 @@
 
 ## ✨ Tính năng nổi bật
 
-* ⚡ **Tải xuống đa luồng thông minh:** Tự động chia nhỏ tệp tin và tải song song (lên đến 32 luồng cho file lớn), tối ưu hóa băng thông mạng.
+* ⚡ **Tải xuống đa luồng động chuẩn IDM (Dynamic Work-Stealing):** Tự động chia nhỏ động lên đến 32 luồng và cắt tiếp đoạn chậm cho luồng rảnh, ghi trực tiếp vào file đích không cần chờ ghép file (0s merge).
 * 🌐 **Tự động bắt link (Browser Intercept):** Tích hợp sâu vào trình duyệt Chrome để chặn và bắt các tệp tải xuống tự động.
 * 📦 **Hỗ trợ đầy đủ định dạng:** Cho phép tùy chỉnh danh sách đuôi file được phép bắt link (zip, rar, exe, mp4, pdf, iso...).
 * 🛑 **Tạm dừng và tiếp tục:** Hỗ trợ tạm dừng và tiếp tục tải xuống bất kỳ lúc nào mà không sợ hỏng tệp tin.
@@ -21,7 +21,7 @@
 
 ## 💾 Hướng dẫn cài đặt ứng dụng IDM Lite
 
-1. Tải về file cài đặt mới nhất: **`IDMLite Setup 1.1.2.exe`** (ở phần Releases).
+1. Tải về file cài đặt mới nhất: **`IDMLite Setup 1.2.0.exe`** (ở phần Releases).
 2. Nhấp đúp vào file cài đặt.
 3. Chọn ngôn ngữ hiển thị (Tiếng Việt/Tiếng Anh).
 4. Chọn thư mục cài đặt mong muốn (mặc định sẽ cài đặt vào thư mục cá nhân của người dùng để tránh đòi hỏi quyền Admin gây chậm máy).
@@ -34,7 +34,7 @@
 Để IDM Lite tự động bắt link và bắt video khi bạn duyệt web trên Chrome, Cốc Cốc, Edge hoặc Brave:
 
 ### Cách 1: Cài đặt tự động / 1-click từ Chrome Web Store (Khuyên dùng)
-1. Khi bạn cài đặt **IDM Lite** bằng bộ cài Windows (`IDMLite Setup 1.1.2.exe`), bộ cài sẽ tự động đăng ký tiện ích với trình duyệt. Khi mở trình duyệt lên, chỉ cần bấm **Bật tiện ích (Enable extension)** khi được hỏi.
+1. Khi bạn cài đặt **IDM Lite** bằng bộ cài Windows (`IDMLite Setup 1.2.0.exe`), bộ cài sẽ tự động đăng ký tiện ích với trình duyệt. Khi mở trình duyệt lên, chỉ cần bấm **Bật tiện ích (Enable extension)** khi được hỏi.
 2. Hoặc cài trực tiếp bằng 1 cú nhấp chuột tại Chrome Web Store:
    👉 **https://chromewebstore.google.com/detail/hgpcjlbbcjkjanibokjllpdnajnlkedo**
 

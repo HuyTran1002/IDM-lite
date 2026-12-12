@@ -3856,8 +3856,50 @@ ipcMain.handle('get-extension-status', () => {
   return buildExtensionStatus();
 });
 
+function findBrowserExe(browserName) {
+  const pf = process.env.ProgramFiles || 'C:\\Program Files';
+  const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  const lad = process.env.LOCALAPPDATA || '';
+  const map = {
+    Chrome: [
+      path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      lad ? path.join(lad, 'Google', 'Chrome', 'Application', 'chrome.exe') : ''
+    ],
+    Edge: [
+      path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe')
+    ],
+    'Cốc Cốc': [
+      lad ? path.join(lad, 'CocCoc', 'Browser', 'Application', 'browser.exe') : '',
+      path.join(pf, 'CocCoc', 'Browser', 'Application', 'browser.exe'),
+      path.join(pf86, 'CocCoc', 'Browser', 'Application', 'browser.exe')
+    ],
+    Brave: [
+      path.join(pf, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+      path.join(pf86, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+      lad ? path.join(lad, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe') : ''
+    ]
+  };
+  return (map[browserName] || []).find((p) => p && fs.existsSync(p)) || '';
+}
+
 ipcMain.handle('open-browser-extension-page', (event, opts = {}) => {
   const browser = opts?.browser || 'Chrome';
+  const customUrl = opts?.url || '';
+  if (customUrl && /^https?:\/\//i.test(customUrl)) {
+    const exePath = findBrowserExe(browser);
+    if (exePath) {
+      try {
+        const child = spawn(exePath, [customUrl], { detached: true, stdio: 'ignore' });
+        child.unref();
+        return { success: true, opened: true, url: customUrl, browser };
+      } catch {}
+    }
+    shell.openExternal(customUrl).catch(() => {});
+    return { success: true, opened: true, fallbackDefault: true, url: customUrl, browser };
+  }
+
   const extId = opts?.extId || '';
   const schemeMap = {
     Chrome: 'chrome',

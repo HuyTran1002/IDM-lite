@@ -317,8 +317,14 @@ function App() {
   const [extensionExportMsg, setExtensionExportMsg] = useState(null);
   const [extensionNoticeDismissed, setExtensionNoticeDismissed] = useState(false);
   const [extActionGuide, setExtActionGuide] = useState(null);
+  const [isRecheckingExt, setIsRecheckingExt] = useState(false);
+  const [extRecheckLabel, setExtRecheckLabel] = useState('');
 
-  const openChromeWebStore = () => {
+  const openChromeWebStore = (browserName) => {
+    if (typeof browserName === 'string' && browserName && window.api?.openBrowserExtensionPage) {
+      window.api.openBrowserExtensionPage({ browser: browserName, url: CHROME_WEBSTORE_URL });
+      return;
+    }
     if (window.api?.openReleaseUrl) {
       window.api.openReleaseUrl(CHROME_WEBSTORE_URL);
     } else {
@@ -375,9 +381,19 @@ function App() {
   };
 
   const handleRecheckExtension = async () => {
-    if (isDesktop && window.api?.getExtensionStatus) {
-      const status = await window.api.getExtensionStatus();
+    if (isRecheckingExt || !isDesktop || !window.api?.getExtensionStatus) return;
+    setIsRecheckingExt(true);
+    setExtRecheckLabel('');
+    try {
+      const [status] = await Promise.all([
+        window.api.getExtensionStatus(),
+        new Promise((r) => setTimeout(r, 420))
+      ]);
       applyExtensionStatus(status);
+      setExtRecheckLabel('✓ Đã kiểm tra');
+      setTimeout(() => setExtRecheckLabel(''), 1600);
+    } finally {
+      setIsRecheckingExt(false);
     }
   };
 
@@ -2314,11 +2330,20 @@ function App() {
                         </div>
                         <button
                           className="btn btn-secondary"
-                          style={{ fontSize: '11px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '5px' }}
+                          disabled={isRecheckingExt}
+                          style={{
+                            fontSize: '11px',
+                            padding: '4px 10px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            opacity: isRecheckingExt ? 0.75 : 1,
+                            color: extRecheckLabel ? 'var(--idm-green)' : undefined
+                          }}
                           onClick={handleRecheckExtension}
                         >
-                          <RefreshCw size={12} />
-                          Kiểm tra lại
+                          <RefreshCw size={12} style={isRecheckingExt ? { animation: 'spin 0.65s linear infinite' } : undefined} />
+                          {isRecheckingExt ? 'Đang kiểm tra...' : (extRecheckLabel || 'Kiểm tra lại')}
                         </button>
                       </div>
                       {extensionStatus.browsers?.length > 0 ? (
@@ -2329,7 +2354,7 @@ function App() {
                               disabled: { label: 'Đã cài nhưng đang Tắt', color: '#fbbf24', bg: 'rgba(251,191,36,0.12)', actionLabel: 'Copy link bật', actionBg: '#fbbf24', actionColor: '#000', onAction: () => handleOpenExtPage(b.browser, b.storeProfile, 'hgpcjlbbcjkjanibokjllpdnajnlkedo', 'enable') },
                               duplicate: { label: 'Trùng 2 bản', color: '#ff9800', bg: 'rgba(255,152,0,0.14)', actionLabel: 'Copy link xóa', actionBg: '#ff9800', actionColor: '#000', onAction: () => handleOpenExtPage(b.browser, b.legacyProfile, b.legacyId, 'remove') },
                               legacy_only: { label: `Bản cũ (v${b.legacyVersion || '?'})`, color: '#fbbf24', bg: 'rgba(251,191,36,0.12)', actionLabel: 'Copy link xóa', actionBg: 'rgba(255,255,255,0.12)', actionColor: '#fff', onAction: () => handleOpenExtPage(b.browser, b.legacyProfile, b.legacyId, 'remove') },
-                              missing: { label: 'Chưa cài đặt', color: '#ff5252', bg: 'rgba(255,82,82,0.1)', actionLabel: 'Cài 1-click', actionBg: 'var(--idm-green)', actionColor: '#000', onAction: openChromeWebStore }
+                              missing: { label: 'Chưa cài đặt', color: '#ff5252', bg: 'rgba(255,82,82,0.1)', actionLabel: 'Cài 1-click', actionBg: 'var(--idm-green)', actionColor: '#000', onAction: () => openChromeWebStore(b.browser) }
                             }[b.status] || { label: b.status, color: '#fff', bg: 'rgba(255,255,255,0.06)' };
 
                             return (

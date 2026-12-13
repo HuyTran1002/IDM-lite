@@ -296,7 +296,7 @@ function App() {
   const [updateProgress, setUpdateProgress] = useState({ percent: 0, transferred: 0, total: 0, speed: 0 });
   const [updateError, setUpdateError] = useState('');
   const [updateFeedback, setUpdateFeedback] = useState(null);
-  const [appVersion, setAppVersion] = useState('1.2.0');
+  const [appVersion, setAppVersion] = useState('1.2.1');
   const [extensionStatus, setExtensionStatus] = useState({
     bundledVersion: '1.1.1',
     installedVersion: 'Chưa nhận diện',

@@ -78,6 +78,7 @@ function getPinnedAgent(isHttps, ip) {
 }
 
 const DEFAULT_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+const IOS_SAFARI_USER_AGENT = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 
 // Cache working IPv4 addresses for CDN hostnames that suffer ISP/default-DNS blackholes
 const workingHostIpCache = new Map();
@@ -117,6 +118,27 @@ function sanitizeCustomHeaders(rawHeaders) {
     cleaned[String(k).trim()] = v;
   }
   return cleaned;
+}
+
+function parseRetryAfterMs(headers) {
+  if (!headers || typeof headers !== 'object') return 0;
+  const raw = headers['retry-after'];
+  const val = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof val !== 'string' && typeof val !== 'number') return 0;
+  const str = String(val).trim();
+  if (!str) return 0;
+  const sec = Number(str);
+  let ms = 0;
+  if (Number.isFinite(sec) && sec > 0) {
+    ms = Math.round(sec * 1000);
+  } else {
+    const dt = Date.parse(str);
+    if (Number.isFinite(dt)) {
+      ms = dt - Date.now();
+    }
+  }
+  if (!Number.isFinite(ms) || ms <= 0) return 0;
+  return Math.min(15000, Math.max(500, ms));
 }
 
 function extractFailedIpFromError(err) {
@@ -2176,6 +2198,8 @@ class DownloadTask {
     this.hlsAborted = false;
     this.hlsUseNetFetch = false;
     this.hlsNetProfile = null;
+    this.hlsNodeProfile = null; // null | 'same-origin' | 'same-origin-ios'
+    this.hlsSameOriginRef = '';
     this.triedWebpageFallback = false;
     this.segmentRequests = [];
     this.segmentStreams = [];
@@ -2215,6 +2239,8 @@ class DownloadTask {
     this.hlsAborted = false;
     this.hlsUseNetFetch = false;
     this.hlsNetProfile = null;
+    this.hlsNodeProfile = null;
+    this.hlsSameOriginRef = '';
     this.triedWebpageFallback = false;
     this.triedBackupUrls = new Set();
     this.lastBytes = 0;
@@ -2238,8 +2264,8 @@ class DownloadTask {
       return;
     }
 
-    // Tier 2: Native 8-thread HLS (.m3u8) stream downloader
-    if (this.videoType === 'hls' || /\.m3u8(\?|$|#)/i.test(this.url)) {
+    // Tier 2: Native 8-thread HLS (.m3u8 or /hls/.../*.txt) stream downloader
+    if (this.videoType === 'hls' || /\.m3u8(\?|$|#)/i.test(this.url) || /\/hls\/[^?#]*\.txt(\?|$|#)/i.test(this.url)) {
       this.startHlsDownload(this.url);
       return;
     }
@@ -2499,7 +2525,12 @@ class DownloadTask {
           if (!settled) {
             settled = true;
             try { req.abort(); } catch {}
-            reject(new Error(`HTTP ${res.statusCode}`));
+            const httpErr = new Error(`HTTP ${res.statusCode}`);
+            if (res.statusCode === 429 || res.statusCode === 503) {
+              const ra = parseRetryAfterMs(res.headers);
+              if (ra > 0) httpErr.retryAfterMs = ra;
+            }
+            reject(httpErr);
           }
           return;
         }
@@ -2598,7 +2629,7 @@ class DownloadTask {
       throw new Error('Chuyển hướng quá nhiều lần khi tải luồng HLS.');
     }
 
-    if (this.hlsUseNetFetch && !forcedIp) {
+    if (this.hlsUseNetFetch && !this.hlsNodeProfile && !forcedIp) {
       return this.fetchBufferViaNetWithFallback(targetUrl, extraHeaders);
     }
 
@@ -2618,30 +2649,46 @@ class DownloadTask {
         const client = isHttps ? https : http;
         const agent = isHttps ? httpsAgent : httpAgent;
 
-        const headers = buildStandardHeaders({
-          range: extraHeaders.range,
-          cookies: this.cookies,
-          referrer: this.referrer || this.pageUrl,
-          userAgent: this.userAgent,
-          customHeaders: this.customHeaders
-        });
-        headers['Accept'] = '*/*';
-        headers['Sec-Fetch-Dest'] = 'empty';
-        headers['Sec-Fetch-Mode'] = 'cors';
-        headers['Sec-Fetch-Site'] = 'cross-site';
-        delete headers['Sec-Fetch-User'];
-        delete headers['Upgrade-Insecure-Requests'];
-        if (!extraHeaders.range) {
-          delete headers['Range'];
-        }
-        if (!headers['Origin'] && !headers['origin']) {
-          try {
-            const refForOrigin = this.referrer || this.pageUrl;
-            if (refForOrigin && /^https?:\/\//i.test(refForOrigin)) {
-              headers['Origin'] = new URL(refForOrigin).origin;
+        let headers;
+        if (this.hlsNodeProfile === 'same-origin' || this.hlsNodeProfile === 'same-origin-ios') {
+          headers = {
+            'User-Agent': this.hlsNodeProfile === 'same-origin-ios' ? IOS_SAFARI_USER_AGENT : (this.userAgent || DEFAULT_USER_AGENT),
+            'Accept': '*/*',
+            'Accept-Language': 'en-US,en;q=0.9,vi;q=0.8',
+            'Referer': this.hlsSameOriginRef || `${parsed.origin}/`,
+            'Sec-Fetch-Site': 'same-origin',
+            'Sec-Fetch-Mode': 'cors',
+            'Sec-Fetch-Dest': 'empty'
+          };
+          if (extraHeaders.range) {
+            headers['Range'] = extraHeaders.range;
+          }
+        } else {
+          headers = buildStandardHeaders({
+            range: extraHeaders.range,
+            cookies: this.cookies,
+            referrer: this.referrer || this.pageUrl,
+            userAgent: this.userAgent,
+            customHeaders: this.customHeaders
+          });
+          headers['Accept'] = '*/*';
+          headers['Sec-Fetch-Dest'] = 'empty';
+          headers['Sec-Fetch-Mode'] = 'cors';
+          headers['Sec-Fetch-Site'] = 'cross-site';
+          delete headers['Sec-Fetch-User'];
+          delete headers['Upgrade-Insecure-Requests'];
+          if (!extraHeaders.range) {
+            delete headers['Range'];
+          }
+          if (!headers['Origin'] && !headers['origin']) {
+            try {
+              const refForOrigin = this.referrer || this.pageUrl;
+              if (refForOrigin && /^https?:\/\//i.test(refForOrigin)) {
+                headers['Origin'] = new URL(refForOrigin).origin;
+              }
+            } catch {
+              // Ignore invalid referrer URL
             }
-          } catch {
-            // Ignore invalid referrer URL
           }
         }
 
@@ -2669,7 +2716,12 @@ class DownloadTask {
           if (res.statusCode >= 400) {
             this.segmentRequests = this.segmentRequests.filter((r) => r !== req);
             res.resume();
-            return reject(new Error(`HTTP ${res.statusCode}`));
+            const httpErr = new Error(`HTTP ${res.statusCode}`);
+            if (res.statusCode === 429 || res.statusCode === 503) {
+              const ra = parseRetryAfterMs(res.headers);
+              if (ra > 0) httpErr.retryAfterMs = ra;
+            }
+            return reject(httpErr);
           }
 
           const chunks = [];
@@ -2726,7 +2778,29 @@ class DownloadTask {
       const errMsg = err && err.message ? String(err.message) : '';
 
       if (/^HTTP (401|403|414)\b/.test(errMsg) && !forcedIp) {
-        console.warn(`[HLS] Node fetch got ${errMsg}, retrying via Chromium net.fetch fallback profiles: ${targetUrl}`);
+        if (!this.hlsNodeProfile) {
+          console.warn(`[HLS] Node fetch got ${errMsg}, retrying via Chromium net.fetch fallback profiles: ${targetUrl}`);
+          try {
+            return await this.fetchBufferViaNetWithFallback(targetUrl, extraHeaders);
+          } catch (netErr) {
+            const netMsg = netErr && netErr.message ? String(netErr.message) : '';
+            if (/^HTTP (401|403|414)\b/.test(netMsg) && !this.hlsAborted && this.status === 'downloading') {
+              console.warn(`[HLS] net.fetch got ${netMsg}, retrying with same-origin profile: ${targetUrl}`);
+              this.hlsUseNetFetch = false;
+              this.hlsNodeProfile = 'same-origin';
+              this.hlsSameOriginRef = `${parsed.origin}/`;
+              try {
+                return await this.fetchBuffer(targetUrl, extraHeaders, redirectCount, forcedIp);
+              } catch {
+                this.hlsNodeProfile = null;
+                this.hlsSameOriginRef = '';
+                throw netErr;
+              }
+            }
+            throw netErr;
+          }
+        }
+        console.warn(`[HLS] Node fetch (${this.hlsNodeProfile}) got ${errMsg}, retrying via Chromium net.fetch: ${targetUrl}`);
         return this.fetchBufferViaNetWithFallback(targetUrl, extraHeaders);
       }
 
@@ -2905,6 +2979,25 @@ class DownloadTask {
         }
       }
 
+      // Detect encrypted decoy HLS playlist (e.g. FirePlayer /_sxd/*.ts?_c=...&_s=...&_t=...)
+      // and re-fetch using iOS Safari UA with same-origin Referer to obtain plain real segments.
+      if (
+        /\/_sxd\/\d+\.ts\?_c=\d+&_s=[0-9a-f]+&_t=/i.test(playlistText) &&
+        this.hlsNodeProfile !== 'same-origin-ios'
+      ) {
+        console.warn(`[HLS] Detected decoy playlist (/_sxd/), switching to same-origin-ios profile: ${mediaPlaylistUrl}`);
+        this.hlsUseNetFetch = false;
+        this.hlsNodeProfile = 'same-origin-ios';
+        if (!this.hlsSameOriginRef) {
+          try {
+            this.hlsSameOriginRef = `${new URL(mediaPlaylistUrl).origin}/`;
+          } catch {}
+        }
+        const plainRes = await this.fetchBuffer(mediaPlaylistUrl);
+        mediaPlaylistUrl = plainRes.finalUrl;
+        playlistText = plainRes.buffer.toString('utf8');
+      }
+
       // Parse Media Playlist
       const lines = playlistText.split(/\r?\n/);
       let mediaSequence = 0;
@@ -3032,10 +3125,19 @@ class DownloadTask {
       let cursor = 0;
       const workerCount = Math.min(16, hlsSegments.length);
       let activeLimit = workerCount;
+      let rateLimitUntil = 0;
+      let pacingGapMs = 0;
+      let nextLaunchAt = 0;
+      let lastThrottleAt = 0;
+      let cleanStreak = 0;
 
       const worker = async (workerIdx) => {
         while (!this.hlsAborted && this.status === 'downloading') {
-          if (workerIdx >= activeLimit) break;
+          if (cursor >= hlsSegments.length) break;
+          if (workerIdx >= activeLimit) {
+            await new Promise((r) => setTimeout(r, 250));
+            continue;
+          }
           const segIdx = cursor++;
           if (segIdx >= hlsSegments.length) break;
           const seg = hlsSegments[segIdx];
@@ -3043,8 +3145,19 @@ class DownloadTask {
 
           let segSuccess = false;
           let lastErr = null;
-          for (let attempt = 1; attempt <= 5; attempt++) {
+          let maxAttempts = 5;
+          for (let attempt = 1; attempt <= maxAttempts; attempt++) {
             if (this.hlsAborted || this.status !== 'downloading') return;
+            const launchNow = Date.now();
+            if (rateLimitUntil > launchNow || pacingGapMs > 0) {
+              const scheduledAt = Math.max(launchNow, rateLimitUntil, nextLaunchAt);
+              nextLaunchAt = scheduledAt + pacingGapMs;
+              const waitMs = scheduledAt - launchNow;
+              if (waitMs > 0) {
+                await new Promise((r) => setTimeout(r, waitMs));
+                if (this.hlsAborted || this.status !== 'downloading') return;
+              }
+            }
             let attemptBytes = 0;
             try {
               const reqMeta = {
@@ -3076,6 +3189,15 @@ class DownloadTask {
               }
               completedBytes += outBuf.length;
               segSuccess = true;
+              cleanStreak++;
+              if (cleanStreak >= 16) {
+                cleanStreak = 0;
+                if (pacingGapMs > 0) {
+                  pacingGapMs = Math.max(0, Math.round(pacingGapMs * 0.85) - 10);
+                } else if (activeLimit < workerCount) {
+                  activeLimit = Math.min(workerCount, activeLimit + 1);
+                }
+              }
               break;
             } catch (err) {
               if (attemptBytes > 0) {
@@ -3085,13 +3207,27 @@ class DownloadTask {
               if (this.hlsAborted || this.status !== 'downloading') return;
               const msg = err && err.message ? String(err.message) : '';
               if (/HTTP (429|503)\b/i.test(msg)) {
-                activeLimit = Math.max(4, Math.floor(activeLimit / 2));
+                if (/HTTP 429\b/i.test(msg)) maxAttempts = 8;
+                cleanStreak = 0;
+                const errNow = Date.now();
+                if (errNow - lastThrottleAt > 1500) {
+                  lastThrottleAt = errNow;
+                  activeLimit = Math.max(4, Math.floor(activeLimit * 0.65));
+                  pacingGapMs = pacingGapMs === 0 ? 220 : Math.min(800, Math.round(pacingGapMs * 1.35));
+                  const cooldownMs = Math.min(10000, Math.max(1500, err?.retryAfterMs || 2500));
+                  rateLimitUntil = Math.max(rateLimitUntil, errNow + cooldownMs);
+                }
+                if (attempt < maxAttempts) {
+                  const sleepMs = Math.max(0, rateLimitUntil - Date.now()) + Math.floor(Math.random() * 300);
+                  if (sleepMs > 0) await new Promise((r) => setTimeout(r, sleepMs));
+                }
+              } else {
+                const isTimeout = /ETIMEDOUT|timeout/i.test(msg);
+                const delayMs = isTimeout
+                  ? Math.min(8000, 800 * Math.pow(2, attempt - 1)) + Math.floor(Math.random() * 400)
+                  : 400 * attempt + Math.floor(Math.random() * 250);
+                await new Promise((r) => setTimeout(r, delayMs));
               }
-              const isRateOrTimeout = /HTTP (429|503)|ETIMEDOUT|timeout/i.test(msg);
-              const delayMs = isRateOrTimeout
-                ? Math.min(8000, 800 * Math.pow(2, attempt - 1)) + Math.floor(Math.random() * 400)
-                : 400 * attempt + Math.floor(Math.random() * 250);
-              await new Promise((r) => setTimeout(r, delayMs));
             }
           }
 

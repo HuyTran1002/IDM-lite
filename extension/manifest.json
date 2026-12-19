@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "IDM Lite Integration Module",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Chuyển tiếp mọi lượt tải xuống & bắt link mọi video trên trình duyệt sang IDM Lite (Developed by HuyTran1002)",
   "homepage_url": "https://github.com/HuyTran1002/IDM-lite",
   "icons": {

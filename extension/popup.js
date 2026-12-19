@@ -1,12 +1,21 @@
 /* global chrome */
 document.addEventListener('DOMContentLoaded', () => {
+  const IDM_APP_DOWNLOAD_URL = 'https://github.com/HuyTran1002/IDM-lite/releases/latest';
   const statusEl = document.getElementById('app-status');
+  const installBannerEl = document.getElementById('install-banner');
+  const installAppBtn = document.getElementById('install-app-btn');
   const pageTitleEl = document.getElementById('page-title');
   const qualitySelect = document.getElementById('quality-select');
   const downloadPageBtn = document.getElementById('download-page-btn');
   const streamListEl = document.getElementById('stream-list');
   const streamCountEl = document.getElementById('stream-count');
   const feedbackEl = document.getElementById('feedback-box');
+
+  if (installAppBtn) {
+    installAppBtn.addEventListener('click', () => {
+      chrome.tabs.create({ url: IDM_APP_DOWNLOAD_URL });
+    });
+  }
 
   let activeTab = null;
   let detectedStreams = [];
@@ -72,7 +81,11 @@ document.addEventListener('DOMContentLoaded', () => {
       if (res && res.success) {
         showFeedback('✓ Đã gửi liên kết tới IDM Lite!');
       } else {
-        showFeedback(res?.error || 'Không thể kết nối tới IDM Lite. Hãy mở app trước.', true);
+        const errMsg = res?.error || 'Không thể kết nối tới IDM Lite. Hãy mở hoặc tải app trước.';
+        showFeedback(errMsg, true);
+        if (installBannerEl && /không kết nối|chưa chạy|hãy mở|hãy bật/i.test(errMsg)) {
+          installBannerEl.classList.add('show');
+        }
       }
     });
   }
@@ -153,9 +166,11 @@ document.addEventListener('DOMContentLoaded', () => {
     if (res && res.connected) {
       statusEl.textContent = '● Đã kết nối IDM Lite';
       statusEl.classList.add('online');
+      if (installBannerEl) installBannerEl.classList.remove('show');
     } else {
       statusEl.textContent = '○ IDM Lite chưa chạy';
       statusEl.classList.remove('online');
+      if (installBannerEl) installBannerEl.classList.add('show');
     }
   });
 

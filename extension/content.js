@@ -6,6 +6,7 @@
 
   const HOST_CSS =
     'all: initial !important; position: fixed !important; top: 0 !important; left: 0 !important; width: 0 !important; height: 0 !important; z-index: 2147483000 !important; display: block !important; visibility: visible !important; opacity: 1 !important; pointer-events: none !important;';
+  const IDM_APP_DOWNLOAD_URL = 'https://github.com/HuyTran1002/IDM-lite/releases/latest';
 
   const IS_TOP_FRAME = (() => {
     try {
@@ -915,6 +916,25 @@
         border-color: #ff5252;
         color: #ff8a80;
       }
+      .idm-toast.has-action {
+        pointer-events: auto;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .idm-toast-link {
+        background: #00e676;
+        color: #000;
+        padding: 2px 8px;
+        border-radius: 4px;
+        text-decoration: none;
+        font-weight: 700;
+        font-size: 11px;
+        white-space: nowrap;
+      }
+      .idm-toast-link:hover {
+        background: #00ff84;
+      }
     </style>
     <div class="idm-wrap" id="idm-wrap">
       <div class="idm-bar" id="idm-bar">
@@ -1048,13 +1068,24 @@
   const menuEl = shadow.getElementById('idm-menu');
   const toastEl = shadow.getElementById('idm-toast');
 
-  function showToast(text, isError = false) {
-    toastEl.textContent = text;
-    toastEl.className = `idm-toast show${isError ? ' error' : ''}`;
+  function showToast(text, isError = false, actionUrl = '', actionLabel = '') {
+    toastEl.textContent = '';
+    toastEl.appendChild(document.createTextNode(text));
+    const hasAction = Boolean(actionUrl && actionLabel);
+    if (hasAction) {
+      const link = document.createElement('a');
+      link.className = 'idm-toast-link';
+      link.href = actionUrl;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = actionLabel;
+      toastEl.appendChild(link);
+    }
+    toastEl.className = `idm-toast show${isError ? ' error' : ''}${hasAction ? ' has-action' : ''}`;
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       toastEl.className = 'idm-toast';
-    }, 3000);
+    }, hasAction ? 6500 : 3000);
   }
 
   function getEffectiveTitleForTarget(video, remoteMeta) {
@@ -1352,7 +1383,12 @@
           if (res && res.success) {
             showToast('✓ Đã mở hộp thoại tải IDM Lite!');
           } else {
-            showToast(`⚠ ${res?.error || 'Hãy bật ứng dụng IDM Lite'}`, true);
+            const errMsg = res?.error || '';
+            if (!errMsg || /không kết nối|hãy mở|hãy bật/i.test(errMsg)) {
+              showToast('⚠ Chưa mở hoặc chưa cài IDM Lite', true, IDM_APP_DOWNLOAD_URL, 'Tải app');
+            } else {
+              showToast(`⚠ ${errMsg}`, true);
+            }
           }
         } catch {
           showToast('⚠ Lỗi giao tiếp extension — thử F5 lại trang', true);

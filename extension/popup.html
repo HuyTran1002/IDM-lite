@@ -211,6 +211,35 @@
       color: #ff6b6b;
       border: 1px solid rgba(255, 82, 82, 0.3);
     }
+    .install-banner {
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      background: rgba(245, 158, 11, 0.1);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 12px;
+      line-height: 1.45;
+      color: #fde68a;
+    }
+    .install-banner.show {
+      display: flex;
+    }
+    .install-btn {
+      width: 100%;
+      background: #00e676;
+      color: #000;
+      border: none;
+      border-radius: 6px;
+      padding: 8px 12px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .install-btn:hover {
+      background: #00ff84;
+    }
   </style>
 </head>
 <body>
@@ -223,6 +252,11 @@
   </header>
 
   <main class="section">
+    <div id="install-banner" class="install-banner">
+      <div><strong>Chưa phát hiện ứng dụng IDM Lite.</strong><br />Hãy tải và mở IDM Lite cho Windows để bắt và tăng tốc tải video/file.</div>
+      <button type="button" id="install-app-btn" class="install-btn">↓ Tải IDM Lite cho Windows</button>
+    </div>
+
     <div class="card">
       <div class="card-title">Tải video từ trang hiện tại</div>
       <div class="page-title" id="page-title">Đang tải thông tin tab...</div>

@@ -51,8 +51,12 @@ function reinjectContentScriptsIntoOpenTabs() {
 
 // Immediately register extension version with IDM Lite Desktop on worker load / install / tab switch
 pingAppVersion(true);
-chrome.runtime.onInstalled.addListener(() => {
-  pingAppVersion(true);
+chrome.runtime.onInstalled.addListener((details) => {
+  pingAppVersion(true).then((cfg) => {
+    if (details && details.reason === 'install' && (!cfg || !cfg.success)) {
+      chrome.tabs.create({ url: chrome.runtime.getURL('welcome.html') });
+    }
+  });
   reinjectContentScriptsIntoOpenTabs();
 });
 chrome.runtime.onStartup.addListener(() => {
@@ -1185,7 +1189,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
         })
         .catch(() => {
-          sendResponse({ success: false, error: 'Không kết nối được với IDM Lite (Hãy mở ứng dụng IDM Lite).' });
+          sendResponse({ success: false, error: 'Không kết nối được với IDM Lite (Hãy mở hoặc tải ứng dụng IDM Lite).' });
         });
     });
 

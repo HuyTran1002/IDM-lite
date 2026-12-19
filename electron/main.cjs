@@ -698,10 +698,15 @@ function scanBrowserExtensionsOnDisk() {
 function buildExtensionStatus() {
   const { storeMatches, legacyMatches, browsers } = scanBrowserExtensionsOnDisk();
   const hasHeartbeat = Boolean(lastSeenExtensionVersion && (Date.now() - lastExtensionHeartbeatAt < 10 * 60 * 1000));
-  const enabledStore = storeMatches.find((m) => m.enabled);
-  const disabledStore = storeMatches.find((m) => !m.enabled) || null;
-  const anyStore = enabledStore || storeMatches[0] || null;
-  const anyLegacy = legacyMatches.find((m) => m.enabled) || legacyMatches[0] || null;
+  const pickHighestVersion = (list) => list.reduce((best, cur) => {
+    if (!best) return cur;
+    if (cur.version && (!best.version || isNewerVersion(cur.version, best.version))) return cur;
+    return best;
+  }, null);
+  const enabledStore = pickHighestVersion(storeMatches.filter((m) => m.enabled));
+  const disabledStore = pickHighestVersion(storeMatches.filter((m) => !m.enabled));
+  const anyStore = enabledStore || pickHighestVersion(storeMatches);
+  const anyLegacy = pickHighestVersion(legacyMatches.filter((m) => m.enabled)) || pickHighestVersion(legacyMatches);
 
   let health = 'missing';
   if (browsers.some((b) => b.status === 'duplicate') || (storeMatches.length > 0 && legacyMatches.some((l) => l.enabled))) {
@@ -716,7 +721,10 @@ function buildExtensionStatus() {
     health = 'ok';
   }
 
-  const installedVer = anyStore?.version || anyLegacy?.version || (browsers.length === 0 && hasHeartbeat ? lastSeenExtensionVersion : '');
+  const diskVer = anyStore?.version || anyLegacy?.version || '';
+  const installedVer = (hasHeartbeat && lastSeenExtensionVersion && (!diskVer || isNewerVersion(lastSeenExtensionVersion, diskVer)))
+    ? lastSeenExtensionVersion
+    : diskVer;
   const source = anyStore ? 'store' : (anyLegacy ? 'unpacked' : '');
   const needsUpdate = Boolean(installedVer && isNewerVersion(extensionVersion, installedVer));
   const legacyBrowsers = browsers.filter((b) => b.status === 'duplicate' || b.status === 'legacy_only').map((b) => b.browser);

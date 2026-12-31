@@ -230,9 +230,9 @@ function buildStandardHeaders(options = {}) {
     'Sec-Ch-Ua': '"Chromium";v="134", "Not:A-Brand";v="24", "Google Chrome";v="134"',
     'Sec-Ch-Ua-Mobile': '?0',
     'Sec-Ch-Ua-Platform': '"Windows"',
-    'Sec-Fetch-Dest': options.range ? 'empty' : 'document',
-    'Sec-Fetch-Mode': options.range ? 'cors' : 'navigate',
-    'Sec-Fetch-Site': 'cross-site',
+    'Sec-Fetch-Dest': 'document',
+    'Sec-Fetch-Mode': 'navigate',
+    'Sec-Fetch-Site': options.referrer ? 'cross-site' : 'none',
     'Sec-Fetch-User': '?1',
     'Upgrade-Insecure-Requests': '1'
   };
